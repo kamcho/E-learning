@@ -104,6 +104,12 @@
     color: var(--clr-text);
   }
 
+  .teacher-section-note {
+    margin: 0.25rem 0 0;
+    color: var(--clr-text-muted);
+    font-size: 0.82rem;
+  }
+
   .teacher-section-body { padding: 0; }
 
   .teacher-table {
@@ -250,7 +256,11 @@
             <span class="tc-grade-card-stat-value">{{ card.subject_count }}</span>
           </div>
           <div>
-            <span class="tc-grade-card-stat-label">Your questions</span>
+            <span class="tc-grade-card-stat-label">Active questions available</span>
+            <span class="tc-grade-card-stat-value">{{ card.available_question_count }}</span>
+          </div>
+          <div>
+            <span class="tc-grade-card-stat-label">Added by you</span>
             <span class="tc-grade-card-stat-value">{{ card.my_question_count }}</span>
           </div>
         </div>
@@ -310,7 +320,11 @@
 
 <section class="teacher-section">
   <div class="teacher-section-head">
-    <h2>My Questions</h2>
+    <div>
+      <h2>Recent Questions</h2>
+      <p class="teacher-section-note">Showing the latest {{ question_rows|length }} of {{ summary.question_count }} questions you added.</p>
+    </div>
+    <a href="{% url 'core:question_bank_list' %}" class="teacher-link">Question bank</a>
   </div>
   <div class="teacher-section-body">
     {% if question_rows %}

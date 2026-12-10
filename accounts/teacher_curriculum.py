@@ -47,12 +47,28 @@ def build_teacher_grade_cards(teacher):
             .annotate(total=Count('pk'))
         )
     }
+    available_q_counts = {
+        row['sub_strand__strand__subject__grade_level_id']: row['total']
+        for row in (
+            Question.objects
+            .filter(
+                is_active=True,
+                sub_strand__is_active=True,
+                sub_strand__strand__is_active=True,
+                sub_strand__strand__subject__is_active=True,
+                sub_strand__strand__subject__grade_level_id__in=grade_ids,
+            )
+            .values('sub_strand__strand__subject__grade_level_id')
+            .annotate(total=Count('pk'))
+        )
+    }
 
     cards = []
     for grade in grades:
         cards.append({
             'grade': grade,
             'subject_count': subject_counts.get(grade.pk, 0),
+            'available_question_count': available_q_counts.get(grade.pk, 0),
             'my_question_count': teacher_q_counts.get(grade.pk, 0),
             'detail_url': reverse(
                 'accounts:teacher_curriculum_grade',
