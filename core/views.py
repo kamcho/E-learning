@@ -329,6 +329,12 @@ def test_info_view(request, quiz_uuid, student_uuid):
                     f"Continuing {student.first_name}'s «{quiz.title}» — pick up where they left off.",
                 )
             else:
+                if _exam_question_count(quiz) == 0:
+                    messages.error(
+                        request,
+                        'This test has no questions with complete answer data, so it cannot be started yet.',
+                    )
+                    return redirect('core:test_info', quiz_uuid=quiz.uuid, student_uuid=student.uuid)
                 other_attempt = _other_in_progress_attempt(student, quiz)
                 if other_attempt:
                     return _redirect_to_other_in_progress(
@@ -422,7 +428,7 @@ def test_info_view(request, quiz_uuid, student_uuid):
         .order_by('-created_at')
     )
 
-    question_count = quiz.test_size or quiz.questions.filter(is_active=True).count()
+    question_count = _exam_question_count(quiz)
 
     if existing_attempt and not existing_attempt.is_complete:
         attempt_status = 'in_progress'
@@ -462,6 +468,7 @@ def test_info_view(request, quiz_uuid, student_uuid):
             'past_attempts': past_attempts,
             'attempt_status': attempt_status,
             'question_count': question_count,
+            'no_eligible_questions': question_count == 0,
             'active_subscription': active_subscription,
             'can_start_exam': can_start_exam,
             'needs_credit': needs_credit,
@@ -1452,14 +1459,15 @@ def _questions_queryset_for_scope(subject_id=None, strand_id=None, sub_strand_id
     """
     from subjects.models import Strand, SubStrand
 
+    from core.question_eligibility import eligible_quiz_questions
+
     if not subject_id:
-        return Question.objects.none()
+        return []
 
     base_qs = (
         Question.objects
         .filter(is_active=True)
         .select_related('sub_strand', 'sub_strand__strand', 'sub_strand__strand__subject')
-        .prefetch_related('options')
         .order_by('sub_strand__strand__name', 'sub_strand__name', 'quiz')
     )
 
@@ -1469,18 +1477,18 @@ def _questions_queryset_for_scope(subject_id=None, strand_id=None, sub_strand_id
             strand__subject_id=subject_id,
         ).select_related('strand', 'strand__subject').first()
         if not sub_strand:
-            return Question.objects.none()
+            return []
         if strand_id and sub_strand.strand_id != strand_id:
-            return Question.objects.none()
-        return base_qs.filter(sub_strand_id=sub_strand.pk)
+            return []
+        return eligible_quiz_questions(base_qs.filter(sub_strand_id=sub_strand.pk))
 
     if strand_id:
         strand = Strand.objects.filter(pk=strand_id, subject_id=subject_id).first()
         if not strand:
-            return Question.objects.none()
-        return base_qs.filter(sub_strand__strand_id=strand.pk)
+            return []
+        return eligible_quiz_questions(base_qs.filter(sub_strand__strand_id=strand.pk))
 
-    return base_qs.filter(sub_strand__strand__subject_id=subject_id)
+    return eligible_quiz_questions(base_qs.filter(sub_strand__strand__subject_id=subject_id))
 
 
 def _quiz_scope_label(subject_id=None, strand_id=None, sub_strand_id=None):
@@ -1596,10 +1604,14 @@ def quiz_create_view(request):
             quiz = form.save(commit=False)
             quiz.created_by = request.user
             quiz.save()
-            question_ids = request.POST.getlist('questions')
-            if question_ids:
-                selected_questions = Question.objects.filter(uuid__in=question_ids, is_active=True)
-                quiz.questions.set(selected_questions)
+            selected_ids = set(request.POST.getlist('questions'))
+            eligible_questions = _questions_queryset_for_scope(
+                quiz.subject_id, quiz.strand_id, quiz.sub_strand_id,
+            )
+            quiz.questions.set(
+                question for question in eligible_questions
+                if str(question.uuid) in selected_ids
+            )
             messages.success(request, f'Quiz "{quiz.title}" created. You can now add more questions.')
             return redirect('core:quiz_edit', quiz_uuid=quiz.uuid)
     else:
@@ -1613,7 +1625,11 @@ def quiz_create_view(request):
     available_questions = list(_questions_queryset_for_scope(subject_id, strand_id, sub_strand_id))
     scope_label = _quiz_scope_label(subject_id, strand_id, sub_strand_id)
 
-    selected_question_ids = set(request.POST.getlist('questions')) if request.method == 'POST' else set()
+    available_ids = {str(question.uuid) for question in available_questions}
+    selected_question_ids = (
+        set(request.POST.getlist('questions')) & available_ids
+        if request.method == 'POST' else set()
+    )
 
     return render(request, 'core/quiz_builder_form.html', {
         'form': form,
@@ -1654,12 +1670,14 @@ def quiz_edit_view(request, quiz_uuid):
         form = QuizEditForm(request.POST, instance=quiz)
         if form.is_valid():
             form.save()
-            question_ids = request.POST.getlist('questions')
-            if question_ids:
-                selected_questions = Question.objects.filter(uuid__in=question_ids, is_active=True)
-                quiz.questions.set(selected_questions)
-            else:
-                quiz.questions.clear()
+            selected_ids = set(request.POST.getlist('questions'))
+            eligible_questions = _questions_queryset_for_scope(
+                quiz.subject_id, quiz.strand_id, quiz.sub_strand_id,
+            )
+            quiz.questions.set(
+                question for question in eligible_questions
+                if str(question.uuid) in selected_ids
+            )
             messages.success(request, f'Quiz "{quiz.title}" updated successfully.')
             return redirect('core:quiz_edit', quiz_uuid=quiz.uuid)
     else:
@@ -1675,6 +1693,7 @@ def quiz_edit_view(request, quiz_uuid):
         selected_question_ids = set(request.POST.getlist('questions'))
     else:
         selected_question_ids = set(str(q.uuid) for q in quiz.questions.all())
+    selected_question_ids &= {str(question.uuid) for question in available_questions}
 
     return render(request, 'core/quiz_builder_form.html', {
         'form': form,
@@ -2142,9 +2161,12 @@ def quiz_questions_api_view(request):
 
 
 def _exam_question_count(quiz):
+    from core.question_eligibility import eligible_quiz_questions
+
+    question_count = len(eligible_quiz_questions(quiz.questions.all()))
     if quiz.test_size:
-        return quiz.test_size
-    return sum(1 for question in quiz.questions.all() if question.is_active)
+        return min(quiz.test_size, question_count)
+    return question_count
 
 
 def _should_auto_create_custom_exam(
@@ -2397,7 +2419,7 @@ def _enrich_browse_subject_item(item, student, base_quizzes):
     question_count = 0
     duration_minutes = 0
     for quiz in subject_quizzes:
-        qc = quiz.test_size or quiz.questions.filter(is_active=True).count()
+        qc = _exam_question_count(quiz)
         question_count += qc
         if quiz.time_limit_minutes:
             duration_minutes = max(duration_minutes, quiz.time_limit_minutes)

@@ -203,9 +203,17 @@
     <div class="card" style="margin-bottom: var(--space-md);">
       <h2 class="card-title">✨ Import curriculum with AI</h2>
       <p class="page-subtitle" style="margin-bottom: var(--space-sm);">
-        Paste a table or curriculum text. AI will organize it into strands and sub-strands for you to review before anything is saved.
+        Generate a draft for {{ subject.grade_level.name }} {{ subject.name }} with OpenAI, review it, then approve the import. Nothing is saved until you approve it.
       </p>
       {% include 'subjects/partials/copy_external_ai_prompt.html' with copy_prompt_id='kicd-curriculum-copy-prompt' copy_prompt_text=curriculum_copy_prompt_text copy_prompt_summary='Copy prompt: full KICD (strands, sub-strands & learning outcomes)' copy_prompt_lead='Optional. Use this only if you still need strands and sub-strands created. For objectives, use the prompt under Import objectives — it already lists the strands and sub-strands in this subject.' %}
+      <form method="post" style="margin-bottom: var(--space-md);">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="generate_curriculum">
+        <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">
+          Generate {{ subject.name }} curriculum with OpenAI
+        </button>
+      </form>
+      <p class="page-subtitle" style="margin-bottom: var(--space-sm);">Or paste curriculum source text to have OpenAI organize it:</p>
       <form method="post" novalidate>
         {% csrf_token %}
         <input type="hidden" name="action" value="parse_curriculum">
@@ -218,7 +226,8 @@
 
       {% if curriculum_preview %}
         <div style="margin-top: var(--space-md);">
-          <h3>Review parsed curriculum</h3>
+          <h3>{% if curriculum_preview_source == 'generated' %}Review AI-generated curriculum{% else %}Review parsed curriculum{% endif %}</h3>
+          <p class="page-subtitle">Check strand names and sub-strands carefully. Approving this draft will add the entries shown below.</p>
           {% if curriculum_import_warnings %}
           <ul style="margin:0 0 var(--space-md);padding-left:1.2rem;font-size:0.88rem;color:#92400e;">
             {% for warning in curriculum_import_warnings %}
@@ -247,7 +256,7 @@
             <input type="hidden" name="action" value="import_curriculum">
             <input type="hidden" name="preview_token" value="{{ curriculum_preview_token }}">
             <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">
-              Confirm and create curriculum
+              Approve and import curriculum
             </button>
           </form>
         </div>

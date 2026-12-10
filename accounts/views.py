@@ -497,7 +497,9 @@ def _student_attempts_qs(student):
 
 def _build_attempt_course_row(attempt, student):
     quiz = attempt.quiz
-    question_count = quiz.questions.filter(is_active=True).count()
+    from core.question_eligibility import eligible_quiz_questions
+
+    question_count = len(eligible_quiz_questions(quiz.questions.all()))
     answered_count = attempt.responses.count()
     if attempt.is_complete:
         progress = 100

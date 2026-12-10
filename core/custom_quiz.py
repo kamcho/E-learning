@@ -3,6 +3,7 @@
 import random
 
 from core.models import Question, Quiz
+from core.question_eligibility import eligible_quiz_questions
 
 DEFAULT_CUSTOM_QUESTION_COUNT = 20
 CUSTOM_QUIZ_TITLE_PREFIX = 'Custom'
@@ -19,7 +20,6 @@ def _questions_queryset(*, subject, strand=None, sub_strand=None, difficulty='')
             'sub_strand__strand',
             'sub_strand__strand__subject',
         )
-        .prefetch_related('options')
     )
 
     if sub_strand:
@@ -44,7 +44,7 @@ def _questions_from_existing_quizzes(*, subject, strand=None, sub_strand=None, d
     seen = set()
     pool = []
     for quiz in quiz_qs:
-        for question in quiz.questions.filter(is_active=True):
+        for question in eligible_quiz_questions(quiz.questions.all()):
             if difficulty and question.difficulty != difficulty:
                 continue
             if question.pk in seen:
@@ -62,7 +62,7 @@ def select_questions_for_custom_quiz(
     difficulty='',
     count=DEFAULT_CUSTOM_QUESTION_COUNT,
 ):
-    pool = list(_questions_queryset(
+    pool = eligible_quiz_questions(_questions_queryset(
         subject=subject,
         strand=strand,
         sub_strand=sub_strand,
@@ -70,7 +70,7 @@ def select_questions_for_custom_quiz(
     ))
 
     if not pool and difficulty:
-        pool = list(_questions_queryset(
+        pool = eligible_quiz_questions(_questions_queryset(
             subject=subject,
             strand=strand,
             sub_strand=sub_strand,
@@ -126,7 +126,7 @@ def _find_existing_custom_quiz(*, subject, strand=None, sub_strand=None, difficu
         qs = qs.filter(difficulty=difficulty)
 
     for quiz in qs.order_by('-created_at'):
-        if quiz.questions.filter(is_active=True).exists():
+        if eligible_quiz_questions(quiz.questions.all()):
             return quiz
     return None
 

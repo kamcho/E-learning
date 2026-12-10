@@ -19,6 +19,7 @@ from .curriculum_import import (
     CurriculumImportError,
     build_kicd_curriculum_copy_prompt,
     create_curriculum,
+    generate_curriculum_for_subject,
     load_curriculum_preview,
     parse_curriculum_text,
     sign_curriculum_preview,
@@ -404,6 +405,7 @@ def subject_detail(request, slug):
     curriculum_text = ''
     curriculum_preview = None
     curriculum_preview_token = ''
+    curriculum_preview_source = ''
     curriculum_import_warnings = []
     objectives_text = ''
     objectives_preview = None
@@ -468,6 +470,16 @@ def subject_detail(request, slug):
                 subject,
             )
             curriculum_preview_token = sign_curriculum_preview(curriculum_preview)
+            for warning in curriculum_import_warnings:
+                messages.warning(request, warning)
+        except (AIServiceError, CurriculumImportError) as exc:
+            messages.error(request, str(exc))
+    elif request.method == 'POST' and action == 'generate_curriculum':
+        form = StrandForm(initial={'subject': subject})
+        try:
+            curriculum_preview, curriculum_import_warnings = generate_curriculum_for_subject(subject)
+            curriculum_preview_token = sign_curriculum_preview(curriculum_preview)
+            curriculum_preview_source = 'generated'
             for warning in curriculum_import_warnings:
                 messages.warning(request, warning)
         except (AIServiceError, CurriculumImportError) as exc:
@@ -554,6 +566,7 @@ def subject_detail(request, slug):
         'curriculum_text': curriculum_text,
         'curriculum_preview': curriculum_preview,
         'curriculum_preview_token': curriculum_preview_token,
+        'curriculum_preview_source': curriculum_preview_source,
         'curriculum_import_warnings': curriculum_import_warnings,
         'objectives_text': objectives_text,
         'objectives_preview': objectives_preview,

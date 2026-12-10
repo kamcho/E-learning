@@ -3,9 +3,7 @@
 import hashlib
 import random
 
-from django.db.models import Prefetch, prefetch_related_objects
-
-from core.models import Option
+from core.question_eligibility import eligible_quiz_questions
 
 
 def _stable_seed(*parts):
@@ -23,8 +21,8 @@ def stable_shuffle(items, *seed_parts):
 
 
 def questions_for_attempt(attempt, quiz):
-    """Active quiz questions in shuffled order (fixed for this attempt)."""
-    questions = list(
+    """Eligible active quiz questions in shuffled order (fixed for this attempt)."""
+    questions = eligible_quiz_questions(
         quiz.questions.filter(is_active=True).select_related(
             'sub_strand__strand__subject__grade_level',
         )
@@ -33,15 +31,6 @@ def questions_for_attempt(attempt, quiz):
     limit = quiz.test_size or 0
     if limit > 0 and len(questions) > limit:
         questions = questions[:limit]
-    if questions:
-        prefetch_related_objects(
-            questions,
-            Prefetch(
-                'options',
-                queryset=Option.objects.filter(is_active=True).order_by('created_at'),
-                to_attr='active_options',
-            ),
-        )
     return questions
 
 

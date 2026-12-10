@@ -334,6 +334,12 @@
         </p>
       {% endif %}
 
+      {% if no_eligible_questions %}
+        <p class="test-status test-status-warning" role="status">
+          This test has no questions with complete answer data yet. Please contact your teacher before starting.
+        </p>
+      {% endif %}
+
       {% if attempt_status == 'in_progress' %}
         <p class="test-status">
           Attempt #{{ existing_attempt.attempt_number }} in progress
@@ -368,7 +374,8 @@
       {% endif %}
 
       <div class="test-actions">
-        {% if needs_credit %}
+        {% if no_eligible_questions %}
+        {% elif needs_credit %}
           {% if checkout_plan or single_test_plan %}
             {% with plan=checkout_plan|default:single_test_plan %}
             <a href="{% url 'subscriptions:subscribe' plan.slug %}?student={{ student.uuid }}&amp;next={{ request.get_full_path|urlencode }}"

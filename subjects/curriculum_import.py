@@ -28,6 +28,15 @@ Remove numbering such as "1.0" and "1.1" from names. Attach each sub-strand to t
 most recent strand when the strand column is blank. Preserve the source wording,
 correcting only obvious whitespace issues. Do not invent curriculum items."""
 
+GENERATE_SYSTEM_PROMPT = """Prepare a draft of the Kenya CBC curriculum structure for the
+given grade and subject. Return only a JSON object with this shape:
+{"strands":[{"name":"Strand name","sub_strands":["Sub-strand name"]}]}
+Use the official Kenya CBC structure to the best of your knowledge. Do not add
+learning outcomes, explanations, lesson plans, or questions. Do not invent extra
+strands or sub-strands to fill gaps. Preserve official names and their order. If
+you cannot provide a reliable curriculum structure for the exact grade and subject,
+return {"strands":[]} rather than guessing."""
+
 
 class CurriculumImportError(ValueError):
     """Raised when curriculum text or the parsed structure is invalid."""
@@ -221,15 +230,41 @@ def parse_curriculum_text(text, subject, client=None):
         temperature=0,
         json_mode=True,
     )
+    return _validate_ai_response(response, failure_message=(
+        'The AI response was not valid JSON. Please try parsing the table again.'
+    ))
+
+
+def generate_curriculum_for_subject(subject, client=None):
+    """Ask OpenAI for a curriculum draft using the subject and grade context."""
+    grade = subject.grade_level
+    discipline = getattr(subject, 'discipline', None)
+    client = client or OpenAIClient(max_tokens=4000)
+    response = client.chat(
+        system_prompt=GENERATE_SYSTEM_PROMPT,
+        user_prompt=(
+            'Draft the Kenya CBC strands and sub-strands for this exact subject. '
+            'Return the requested JSON only.\n'
+            f'Grade: {grade.name} ({grade.get_level_display()})\n'
+            f'Subject: {subject.name}\n'
+            f'Discipline: {discipline.name if discipline else "Not specified"}'
+        ),
+        temperature=0,
+        json_mode=True,
+    )
+    return _validate_ai_response(response, failure_message=(
+        'OpenAI did not return a valid curriculum draft. Please try again.'
+    ))
+
+
+def _validate_ai_response(response, *, failure_message):
     try:
         parsed = json.loads(response)
     except json.JSONDecodeError as exc:
-        raise CurriculumImportError(
-            'The AI response was not valid JSON. Please try parsing the table again.'
-        ) from exc
+        raise CurriculumImportError(failure_message) from exc
     if isinstance(parsed, dict):
         parsed = parsed.get('strands')
-    return validate_curriculum(parsed)  # (curriculum, warnings)
+    return validate_curriculum(parsed)
 
 
 def sign_curriculum_preview(curriculum):
