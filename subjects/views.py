@@ -10,6 +10,7 @@ from django.db import DataError, IntegrityError, transaction
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count
 from django.http import JsonResponse
+from django.views.decorators.http import require_GET, require_POST
 
 from core.ai.exceptions import AIServiceError
 from core.forms import QuestionCreateForm
@@ -54,6 +55,12 @@ from .forms import (
     SubStrandNameForm,
 )
 from .subject_impact import build_subject_deletion_impact
+from .curriculum_sync import (
+    CurriculumSyncError,
+    approve_subject_sync,
+    grade_curriculum_sync_candidates,
+    prepare_subject_sync,
+)
 
 
 def _is_curriculum_admin(user):
@@ -369,6 +376,11 @@ def subject_list(request):
     elif active_grade:
         list_post_url = f'{list_post_url}?grade={active_grade.slug}'
 
+    sync_candidate_count = (
+        len(grade_curriculum_sync_candidates(active_grade))
+        if active_grade else 0
+    )
+
     return render(request, 'subjects/subject_list.html', {
         'subjects': subjects,
         'subject_entries': subject_entries,
@@ -378,6 +390,7 @@ def subject_list(request):
         'all_grade_levels': all_grade_levels,
         'active_grade': active_grade,
         'show_all_grades': show_all_grades,
+        'sync_candidate_count': sync_candidate_count,
         'subject_import_text': subject_import_text,
         'subject_preview': subject_preview,
         'subject_preview_token': subject_preview_token,
@@ -586,6 +599,50 @@ def subject_detail(request, slug):
         'subject_detail_post_url': detail_post_url,
         **_subject_manage_modal_context(),
     })
+
+
+@admin_curriculum_required
+@require_GET
+def grade_curriculum_sync_candidates_view(request, grade_slug):
+    grade = get_object_or_404(GradeLevel, slug=grade_slug)
+    return JsonResponse({
+        'grade': grade.name,
+        'subjects': grade_curriculum_sync_candidates(grade),
+    })
+
+
+@admin_curriculum_required
+@require_POST
+def prepare_grade_curriculum_sync_subject_view(request, grade_slug):
+    grade = get_object_or_404(GradeLevel, slug=grade_slug)
+    subject = get_object_or_404(
+        Subject.objects.select_related('grade_level', 'discipline'),
+        pk=request.POST.get('subject_id'),
+        grade_level=grade,
+        is_active=True,
+    )
+    try:
+        preview = prepare_subject_sync(subject)
+    except (AIServiceError, CurriculumImportError, ObjectivesImportError, CurriculumSyncError) as exc:
+        return JsonResponse({'error': str(exc)}, status=400)
+    return JsonResponse({'preview': preview})
+
+
+@admin_curriculum_required
+@require_POST
+def approve_grade_curriculum_sync_subject_view(request, grade_slug):
+    grade = get_object_or_404(GradeLevel, slug=grade_slug)
+    subject = get_object_or_404(
+        Subject.objects.select_related('grade_level'),
+        pk=request.POST.get('subject_id'),
+        grade_level=grade,
+        is_active=True,
+    )
+    try:
+        result = approve_subject_sync(subject, request.POST.get('preview_token', ''))
+    except (AIServiceError, CurriculumImportError, ObjectivesImportError, CurriculumSyncError, IntegrityError, DataError) as exc:
+        return JsonResponse({'error': str(exc)}, status=400)
+    return JsonResponse({'result': result})
 
 
 # ═══════════════ STRAND VIEWS ═══════════════
