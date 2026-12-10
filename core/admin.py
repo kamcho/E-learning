@@ -32,8 +32,27 @@ class OptionInline(admin.TabularInline):
     extra = 2
 
 
+class SuperuserQuestionAdminMixin:
+    """Question records and answer options are manageable only by superusers."""
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+
 @admin.register(Question)
-class QuestionAdmin(admin.ModelAdmin):
+class QuestionAdmin(SuperuserQuestionAdminMixin, admin.ModelAdmin):
     list_display = (
         'quiz', 'sub_strand', 'difficulty', 'quiz_type', 'created_by',
         'has_prompt_image', 'has_tts_prompt_audio', 'is_active',
@@ -53,7 +72,7 @@ class QuestionAdmin(admin.ModelAdmin):
 
 
 @admin.register(Option)
-class OptionAdmin(admin.ModelAdmin):
+class OptionAdmin(SuperuserQuestionAdminMixin, admin.ModelAdmin):
     list_display = ('option', 'question', 'is_correct', 'has_option_image', 'is_active')
 
     @admin.display(boolean=True, description='Image')

@@ -205,7 +205,7 @@
     <p>Welcome, {{ teacher.full_name|default:teacher.phone }}. Track your subjects, questions, and learner performance.</p>
   </div>
   <div class="teacher-actions">
-    <a href="{% url 'core:question_bank_list' %}" class="primary">Question bank</a>
+    {% if request.user.is_superuser %}<a href="{% url 'core:question_bank_list' %}" class="primary">Question bank</a>{% endif %}
     <a href="{% url 'core:quiz_builder_list' %}" class="primary">Quiz Builder</a>
     <a href="{% url 'core:exams_list' %}">Exam Center</a>
   </div>
@@ -234,6 +234,7 @@
   </div>
 </div>
 
+{% if request.user.is_superuser %}
 <section class="teacher-section">
   <div class="teacher-section-head">
     <h2>Add questions by grade</h2>
@@ -275,6 +276,7 @@
     {% endif %}
   </div>
 </section>
+{% endif %}
 
 <section class="teacher-section">
   <div class="teacher-section-head">
@@ -318,6 +320,7 @@
   </div>
 </section>
 
+{% if request.user.is_superuser %}
 <section class="teacher-section">
   <div class="teacher-section-head">
     <div>
@@ -367,5 +370,6 @@
     {% endif %}
   </div>
 </section>
+{% endif %}
 {% include 'accounts/partials/county_location_modal.html' %}
 {% endblock %}

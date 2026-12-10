@@ -6,7 +6,8 @@ from django.urls import reverse
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django import forms
-from django.db import DataError, IntegrityError
+from django.db import DataError, IntegrityError, transaction
+from django.core.exceptions import PermissionDenied
 from django.db.models import Count
 from django.http import JsonResponse
 
@@ -61,30 +62,13 @@ def _is_curriculum_admin(user):
 
 
 def _user_can_toggle_question(user, question):
-    """Admins may toggle any question; teachers only their own."""
-    if not user.is_authenticated:
-        return False
-    if user.is_admin_role or user.is_staff:
-        return True
-    if user.is_teacher and question.created_by_id == user.pk:
-        return True
-    return False
+    """Only platform superusers may change question availability."""
+    return bool(user.is_authenticated and user.is_superuser)
 
 
 def _user_can_reformat_question(user, question):
-    """Admins/staff: any question; teachers: own questions or assigned subject."""
-    if not user.is_authenticated:
-        return False
-    if user.is_admin_role or user.is_staff:
-        return True
-    if not user.is_teacher:
-        return False
-    if question.created_by_id == user.pk:
-        return True
-    subject_id = question.sub_strand.strand.subject_id
-    from .models import TeacherSubject
-
-    return TeacherSubject.objects.filter(teacher=user, subject_id=subject_id).exists()
+    """Only platform superusers may inspect or change question formatting."""
+    return bool(user.is_authenticated and user.is_superuser)
 
 
 def admin_curriculum_required(view_func):
@@ -600,7 +584,16 @@ def strand_detail(request, slug):
     substrand_form = SubStrandForm(prefix='substrand', initial={'strand': strand})
     objective_form = StrandObjectiveForm(prefix='objective', initial={'strand': strand})
 
-    if request.method == 'POST' and action == 'rename_strand':
+    if request.method == 'POST' and action == 'clear_strand_questions':
+        if not request.user.is_authenticated or not request.user.is_superuser:
+            raise PermissionDenied
+        question_qs = Question.objects.filter(sub_strand__strand=strand)
+        question_count = question_qs.count()
+        with transaction.atomic():
+            question_qs.delete()
+        messages.success(request, f'Permanently deleted {question_count} question(s) from this strand.')
+        return redirect('subjects:strand_detail', slug=strand.slug)
+    elif request.method == 'POST' and action == 'rename_strand':
         if not _is_curriculum_admin(request.user):
             messages.error(request, "You don't have permission to edit curriculum names.")
             return redirect('subjects:strand_detail', slug=strand.slug)
@@ -636,6 +629,7 @@ def strand_detail(request, slug):
         'strand': strand,
         'sub_strands': sub_strands,
         'sub_strand_count': sub_strands.count(),
+        'question_count': Question.objects.filter(sub_strand__strand=strand).count(),
         'objectives': objectives,
         'strand_name_form': strand_name_form,
         'substrand_form': substrand_form,
@@ -655,19 +649,23 @@ def sub_strand_detail(request, slug):
         slug=slug,
     )
     objectives = sub_strand.sub_strand_objectives.all().order_by('order', 'name')
+    can_manage_questions = bool(request.user.is_authenticated and request.user.is_superuser)
     questions = list(
-        sub_strand.questions
-        .prefetch_related('options')
-        .order_by('-created_at')
-    )
+        sub_strand.questions.prefetch_related('options').order_by('-created_at')
+    ) if can_manage_questions else []
 
     action = request.POST.get('action') if request.method == 'POST' else None
     sub_strand_name_form = SubStrandNameForm(instance=sub_strand)
-    if request.method == 'POST' and action == 'toggle_question_active':
-        from django.contrib.auth.views import redirect_to_login
-
-        if not request.user.is_authenticated:
-            return redirect_to_login(request.get_full_path())
+    if request.method == 'POST' and action == 'clear_substrand_questions':
+        if not request.user.is_authenticated or not request.user.is_superuser:
+            raise PermissionDenied
+        question_qs = Question.objects.filter(sub_strand=sub_strand)
+        question_count = question_qs.count()
+        with transaction.atomic():
+            question_qs.delete()
+        messages.success(request, f'Permanently deleted {question_count} question(s) from this sub-strand.')
+        return redirect('subjects:sub_strand_detail', slug=sub_strand.slug)
+    elif request.method == 'POST' and action == 'toggle_question_active':
         question = get_object_or_404(
             Question,
             uuid=request.POST.get('question_uuid'),
@@ -725,6 +723,7 @@ def sub_strand_detail(request, slug):
         'objectives': objectives,
         'questions': questions,
         'question_count': len(questions),
+        'can_manage_questions': can_manage_questions,
         'form': form,
         'sub_strand_name_form': sub_strand_name_form,
         'can_edit_curriculum': _is_curriculum_admin(request.user),
@@ -755,9 +754,8 @@ def create_question_for_subject(request, subject_id):
     URL param: `subject_id`.
     """
     user = request.user
-    if not (user.is_admin_role or user.is_staff or user.is_teacher):
-        messages.error(request, "You don't have permission to create questions.")
-        return redirect('core:landing')
+    if not user.is_superuser:
+        raise PermissionDenied
 
     subject = get_object_or_404(Subject, pk=subject_id)
     return_sub_strand = _resolve_question_sub_strand(request, subject)

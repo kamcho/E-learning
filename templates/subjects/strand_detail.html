@@ -98,7 +98,17 @@
       <div class="curriculum-stat-row">
         <div class="curriculum-stat"><strong>{{ sub_strand_count }}</strong> Sub-strand{{ sub_strand_count|pluralize }}</div>
         <div class="curriculum-stat"><strong>{{ objectives|length }}</strong> Objective{{ objectives|length|pluralize }}</div>
+        {% if request.user.is_superuser %}
+        <div class="curriculum-stat"><strong>{{ question_count }}</strong> Question{{ question_count|pluralize }}</div>
+        {% endif %}
       </div>
+      {% if request.user.is_superuser and question_count %}
+      <form method="post" style="margin-top: var(--space-md);" onsubmit="return confirm('Permanently delete all {{ question_count }} questions in this strand? This also deletes their options and recorded learner responses.');">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="clear_strand_questions">
+        <button type="submit" class="btn" style="border:1px solid #b91c1c;background:#dc2626;color:#fff;border-radius:4px;padding:0.6rem 0.9rem;">Clear all strand questions</button>
+      </form>
+      {% endif %}
     </div>
   </div>
 </div>

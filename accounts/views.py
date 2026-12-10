@@ -17,6 +17,7 @@ from django.db import connections
 from django.db.models import Avg, Count, Max, Min, Prefetch, Q, Sum
 from django.db.models.functions import TruncDate, TruncMonth
 from django.urls import reverse
+from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.utils import timezone
 from datetime import timedelta
@@ -893,7 +894,7 @@ def _teacher_access_or_redirect(request):
     if user.is_guardian and not user.is_superuser:
         messages.error(request, "The teacher dashboard isn't available for guardian accounts.")
         return redirect('accounts:guardian_dashboard')
-    if not user.is_teacher:
+    if not (user.is_teacher or user.is_superuser):
         messages.error(request, "The teacher dashboard is only available to teacher accounts.")
         return redirect('core:landing')
     return None
@@ -2934,6 +2935,8 @@ def teacher_question_detail_view(request, question_uuid):
     denied = _teacher_access_or_redirect(request)
     if denied:
         return denied
+    if not request.user.is_superuser:
+        raise PermissionDenied
 
     from core.models import Question
 
@@ -3054,6 +3057,8 @@ def teacher_curriculum_sub_strand_view(request, grade_slug, subject_slug, strand
     denied = _teacher_access_or_redirect(request)
     if denied:
         return denied
+    if not request.user.is_superuser:
+        raise PermissionDenied
 
     from subjects.models import GradeLevel, Strand, Subject, SubStrand
 
@@ -3102,9 +3107,7 @@ def teacher_curriculum_sub_strand_view(request, grade_slug, subject_slug, strand
 @require_POST
 def teacher_ai_question_prompt_generate(request):
     user = request.user
-    if user.is_guardian and not user.is_superuser:
-        return JsonResponse({'ok': False, 'error': 'Not allowed.'}, status=403)
-    if not (user.is_teacher or getattr(user, 'is_admin_role', False) or user.is_staff):
+    if not user.is_superuser:
         return JsonResponse({'ok': False, 'error': 'Not allowed.'}, status=403)
 
     try:

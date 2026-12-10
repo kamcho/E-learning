@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 
 from django.db.models import Avg, Count
 from django.shortcuts import render, get_object_or_404, redirect
+from django.core.exceptions import PermissionDenied
 from django.utils import timezone
 from django.utils.http import urlencode
 from django.contrib import messages
@@ -1713,9 +1714,8 @@ def quiz_delete_view(request, quiz_uuid):
 @login_required(login_url='accounts:signin')
 def bulk_question_import_view(request):
     """UI for pasting JSON and bulk-creating questions."""
-    if not _is_quiz_builder_allowed(request.user):
-        messages.error(request, "You don't have permission to bulk-import questions.")
-        return redirect('core:exams_list')
+    if not request.user.is_superuser:
+        raise PermissionDenied
 
     example_payload = {
         'questions': [
@@ -1748,7 +1748,7 @@ def bulk_question_import_view(request):
 @require_POST
 def bulk_create_questions_api_view(request):
     """Bulk-create questions (+ choices) from JSON. New questions are active unless is_active is false."""
-    if not _is_quiz_builder_allowed(request.user):
+    if not request.user.is_superuser:
         return JsonResponse({'error': 'Permission denied.'}, status=403)
 
     try:
@@ -1799,7 +1799,7 @@ def question_reformat_math_api_view(request, question_uuid):
     from core.question_reformat import apply_question_math_reformat, question_option_payload
     from subjects.views import _user_can_reformat_question
 
-    if not _is_quiz_builder_allowed(request.user):
+    if not request.user.is_superuser:
         return JsonResponse({'error': 'Permission denied.'}, status=403)
 
     question = get_object_or_404(
@@ -1900,7 +1900,7 @@ def question_reformat_math_draft_api_view(request):
     from core.question_math_normalize import normalize_question_item_math
     from core.question_reformat_ai import reformat_question_math_with_fallback
 
-    if not _is_quiz_builder_allowed(request.user):
+    if not request.user.is_superuser:
         return JsonResponse({'error': 'Permission denied.'}, status=403)
 
     try:
@@ -1967,9 +1967,8 @@ def question_bank_list_view(request):
     )
     from subjects.views import _user_can_toggle_question
 
-    if not _is_quiz_builder_allowed(request.user):
-        messages.error(request, "You don't have permission to access the question bank.")
-        return redirect('core:exams_list')
+    if not request.user.is_superuser:
+        raise PermissionDenied
 
     if request.method == 'POST' and request.POST.get('action') == 'toggle_question_active':
         question = get_object_or_404(Question, uuid=request.POST.get('question_uuid'))
@@ -2057,9 +2056,8 @@ def question_media_view(request, question_uuid):
     from core.forms import OptionMediaForm, QuestionMediaForm
     from subjects.views import _user_can_reformat_question
 
-    if not _is_quiz_builder_allowed(request.user):
-        messages.error(request, "You don't have permission to manage question audio.")
-        return redirect('core:exams_list')
+    if not request.user.is_superuser:
+        raise PermissionDenied
 
     question = get_object_or_404(
         Question.objects.select_related(

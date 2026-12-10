@@ -290,14 +290,14 @@
       <p class="page-subtitle">Manage objectives and assessment questions for this topic.</p>
       <div class="sub-strand-stats">
         <div class="sub-strand-stat"><strong>{{ objectives|length }}</strong> Objective{{ objectives|length|pluralize }}</div>
+        {% if can_manage_questions %}
         <div class="sub-strand-stat"><strong>{{ question_count }}</strong> Question{{ question_count|pluralize }}</div>
+        {% endif %}
       </div>
-      {% if request.user.is_authenticated %}
-        {% if request.user.is_admin_role or request.user.is_staff or request.user.is_teacher %}
+      {% if can_manage_questions %}
         <a href="{% url 'subjects:create_question' sub_strand.strand.subject.pk %}?sub_strand={{ sub_strand.pk }}" class="btn btn-secondary" style="display: inline-block; margin-top: var(--space-md);">
           + Create Question
         </a>
-        {% endif %}
       {% endif %}
     </div>
   </div>
@@ -402,16 +402,22 @@
   </div>
 </div>
 
+{% if can_manage_questions %}
 <div class="card sub-strand-questions-panel">
   <div class="sub-strand-questions-head">
     <h2 class="card-title" style="margin-bottom: 0;">❓ Questions</h2>
-    {% if request.user.is_authenticated %}
-      {% if request.user.is_admin_role or request.user.is_staff or request.user.is_teacher %}
+    <div style="display:flex;gap:0.6rem;align-items:center;flex-wrap:wrap;">
       <a href="{% url 'subjects:create_question' sub_strand.strand.subject.pk %}?sub_strand={{ sub_strand.pk }}" class="btn btn-secondary" style="padding: 0.45rem 0.9rem; font-size: 0.82rem;">
         + Add Question
       </a>
+      {% if question_count %}
+      <form method="post" onsubmit="return confirm('Permanently delete all {{ question_count }} questions in this sub-strand? This also deletes their options and recorded learner responses.');">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="clear_substrand_questions">
+        <button type="submit" class="btn" style="border:1px solid #b91c1c;background:#dc2626;color:#fff;border-radius:4px;padding:0.45rem 0.9rem;font-size:0.82rem;">Clear all questions</button>
+      </form>
       {% endif %}
-    {% endif %}
+    </div>
   </div>
 
   {% if questions %}
@@ -483,16 +489,15 @@
       <div class="empty-state-icon">❓</div>
       <h3>No Questions Yet</h3>
       <p>Create assessment questions for this sub-strand.</p>
-      {% if request.user.is_authenticated %}
-        {% if request.user.is_admin_role or request.user.is_staff or request.user.is_teacher %}
+      {% if can_manage_questions %}
         <a href="{% url 'subjects:create_question' sub_strand.strand.subject.pk %}?sub_strand={{ sub_strand.pk }}" class="btn btn-primary" style="margin-top: var(--space-md);">
           + Create Question
         </a>
-        {% endif %}
       {% endif %}
     </div>
   {% endif %}
 </div>
+{% endif %}
 
 <div class="qr-modal-backdrop" id="qr-modal-backdrop" aria-hidden="true">
   <div class="qr-modal" role="dialog" aria-labelledby="qr-modal-title" aria-modal="true">
