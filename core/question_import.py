@@ -116,6 +116,20 @@ def validate_question_item(data, index=0):
         metadata = []
     if not isinstance(metadata, list):
         raise ValueError(f'questions[{index}].metadata must be a list.')
+    if quiz_type == 'Matching':
+        from core.matching import pairs_from_metadata, split_matching_pair
+
+        has_metadata_pairs = bool(pairs_from_metadata(metadata))
+        has_option_pairs = any(
+            split_matching_pair(choice['option'])[0]
+            and split_matching_pair(choice['option'])[1]
+            for choice in choices
+        )
+        has_choice_answers = len(choices) >= 2
+        if not (has_metadata_pairs or has_option_pairs or has_choice_answers):
+            raise ValueError(
+                'Matching questions need matching pairs in metadata or at least two answer choices.'
+            )
 
     score = data.get('score', 0)
     try:
@@ -354,6 +368,10 @@ QUESTION_IMPORT_UI_GUIDE = [
         'detail': 'Array of {"option": "text", "is_correct": true|false}. Required for MC, T/F, and fill-in.',
     },
     {
+        'title': 'Matching pairs',
+        'detail': 'Matching questions need metadata as a list of {"left": "item", "right": "match"} pairs so learners can use the interactive matching controls.',
+    },
+    {
         'title': 'Quotes (important)',
         'detail': 'Use straight ASCII quotes " only — not curly “ ”. WhatsApp/messages often break JSON.',
     },
@@ -408,7 +426,8 @@ def question_import_ai_delivery_rules():
         f'- difficulty: one of {difficulties}',
         f'- quiz_type: one of {types}',
         '- choices: array of objects with option (string) and is_correct (boolean).',
-        '- OpenEnded / Matching: use "choices": [] or omit choices.',
+        '- OpenEnded: use "choices": [] or omit choices.',
+        '- Matching: use "choices": [] and put every correct pair in metadata as [{"left": "item", "right": "match"}, ...].',
         '- Do not repeat the same quiz text twice for this sub-strand.',
         '- Do not duplicate the same option text twice on one question.',
     ]

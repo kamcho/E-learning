@@ -517,6 +517,7 @@ def _build_take_answer_feedback(question, response):
     feedback = {
         'question_uuid': str(question.uuid),
         'is_correct': response.is_correct,
+        'graded_by': response.graded_by,
         'marks_awarded': response.marks_awarded if response.marks_awarded is not None else 0,
         'max_marks': response.max_marks or question_max_marks(question),
         'selected_option_uuid': '',
@@ -919,7 +920,7 @@ def test_take_view(request, quiz_uuid, student_uuid):
             matching_ui_mode = 'pick_option'
             matching_options = options_for_attempt(attempt, current_question)
         else:
-            matching_ui_mode = 'text'
+            matching_ui_mode = 'unconfigured'
 
     choice_options = options_for_attempt(attempt, current_question)
 
@@ -946,6 +947,7 @@ def test_take_view(request, quiz_uuid, student_uuid):
             'quiz': quiz,
             'student': student,
             'question': current_question,
+            'max_question_marks': question_max_marks(current_question),
             'question_uuid': current_question.uuid,
             'choice_options': choice_options,
             'question_number': display_index + 1,

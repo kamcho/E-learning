@@ -1199,14 +1199,14 @@ class PartnerDashboardTests(TestCase):
 
 class AdminAssistantChatsViewTests(TestCase):
     def setUp(self):
-        self.admin = MyUser.objects.create_user(
+        self.admin = User.objects.create_user(
             phone='0712000099',
             password='1234',
             role=Role.ADMIN,
             first_name='Chat',
             last_name='Admin',
         )
-        self.guardian = MyUser.objects.create_user(
+        self.guardian = User.objects.create_user(
             phone='0722000099',
             password='1234',
             role=Role.GUARDIAN,
