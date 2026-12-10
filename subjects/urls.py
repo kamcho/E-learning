@@ -14,6 +14,7 @@ urlpatterns = [
 
     # Subjects
     path('subjects/', views.subject_list, name='subject_list'),
+    path('subjects/<slug:slug>/strands/', views.subject_strands_page_view, name='subject_strands_page'),
     path('subjects/grade/<slug:grade_slug>/sync-candidates/', views.grade_curriculum_sync_candidates_view, name='grade_curriculum_sync_candidates'),
     path('subjects/grade/<slug:grade_slug>/sync-prepare/', views.prepare_grade_curriculum_sync_subject_view, name='grade_curriculum_sync_prepare'),
     path('subjects/grade/<slug:grade_slug>/sync-approve/', views.approve_grade_curriculum_sync_subject_view, name='grade_curriculum_sync_approve'),

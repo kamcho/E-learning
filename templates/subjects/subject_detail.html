@@ -105,7 +105,7 @@
         {% endif %}
       </div>
       <h1 class="page-title">{{ subject.name }}</h1>
-      <p class="page-subtitle">All curriculum strands under this subject. Click a strand to view its sub-strands.</p>
+      <p class="page-subtitle">All curriculum strands under this subject. Click a strand to view its sub-strands; additional strands load as you scroll.</p>
       <div class="curriculum-stat-row">
         <div class="curriculum-stat"><strong>{{ strand_count }}</strong> Strand{{ strand_count|pluralize }}</div>
       </div>
@@ -113,6 +113,13 @@
         {% if request.user.is_authenticated %}
         <a href="{% url 'subjects:create_question' subject.pk %}" class="btn btn-secondary">+ Create Question</a>
         {% endif %}
+        <form method="post" onsubmit="return confirm('{% if subject.is_active %}Deactivate{% else %}Activate{% endif %} {{ subject.name|escapejs }}?');">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="toggle_subject_status">
+          <button type="submit" class="btn {% if subject.is_active %}btn-secondary{% else %}btn-primary{% endif %}" {% if subject.is_active %}style="color:var(--clr-danger);"{% endif %}>
+            {% if subject.is_active %}Deactivate subject{% else %}Activate subject{% endif %}
+          </button>
+        </form>
         <button
           type="button"
           class="btn btn-secondary"
@@ -139,40 +146,12 @@
       <h2 class="card-title">🌱 Strands</h2>
 
       {% if strands %}
-        <div class="item-list">
-          {% for strand in strands %}
-            <div class="list-item">
-              <a href="{% url 'subjects:strand_detail' strand.slug %}" style="display: flex; align-items: flex-start; gap: var(--space-sm); flex: 1; text-decoration: none; color: inherit;">
-                <span class="strand-order">{{ strand.order }}</span>
-                <div>
-                  <div class="list-item-title">{{ strand.name }}</div>
-                  <div class="list-item-meta">
-                    {{ strand.sub_strand_count }} sub-strand{{ strand.sub_strand_count|pluralize }}
-                    &middot; Slug: <code style="background:#e2e8f0; padding:2px 4px; border-radius:4px;">{{ strand.slug }}</code>
-                  </div>
-                </div>
-              </a>
-              <div style="display: flex; gap: var(--space-sm); align-items: center; flex-wrap: wrap; justify-content: flex-end;">
-                {% if strand.is_active %}
-                  <span class="badge badge-primary">Active</span>
-                {% else %}
-                  <span class="badge badge-danger">Inactive</span>
-                {% endif %}
-                <a href="{% url 'subjects:strand_detail' strand.slug %}" class="btn btn-secondary" style="padding: 0.4rem 0.65rem;">
-                  Edit
-                </a>
-                <form method="post" onsubmit="return confirm('Delete this strand and all of its sub-strands and objectives? This cannot be undone.');">
-                  {% csrf_token %}
-                  <input type="hidden" name="action" value="delete_strand">
-                  <input type="hidden" name="strand_id" value="{{ strand.pk }}">
-                  <button type="submit" class="btn btn-secondary" style="padding: 0.4rem 0.65rem; color: var(--clr-danger);">
-                    Delete
-                  </button>
-                </form>
-              </div>
-            </div>
-          {% endfor %}
+        <div class="item-list" id="subject-strand-list">
+          {% include 'subjects/partials/strand_list_items.html' with strands=strands %}
         </div>
+        <div id="strand-load-status" role="status" aria-live="polite" style="margin-top:var(--space-sm);font-size:.84rem;color:var(--clr-text-muted);"></div>
+        <button type="button" class="btn btn-secondary" id="load-more-strands" aria-controls="subject-strand-list" data-next-page="{{ strands_next_page|default:'' }}" {% if not strands_has_more %}hidden{% endif %} style="margin-top:var(--space-sm);">Load more strands</button>
+        <div id="strand-load-sentinel" aria-hidden="true"></div>
       {% else %}
         <div class="empty-state">
           <div class="empty-state-icon">🌱</div>
@@ -184,22 +163,6 @@
   </div>
 
   <div>
-    <div class="card" style="margin-bottom: var(--space-md);">
-      <h2 class="card-title">Subject settings</h2>
-      <p class="page-subtitle" style="margin-bottom: var(--space-sm);">
-        Edit grade, discipline, slug, or status. Use the buttons above for a full edit or delete with impact review.
-      </p>
-      {% if subject_deletion_impact.rows %}
-      <ul style="margin: 0; padding-left: 1.1rem; font-size: 0.84rem; color: var(--clr-text-muted);">
-        {% for row in subject_deletion_impact.rows %}
-        <li><strong style="color: var(--clr-text);">{{ row.count }}</strong> {{ row.label|lower }}</li>
-        {% endfor %}
-      </ul>
-      {% else %}
-      <p style="margin: 0; font-size: 0.84rem; color: var(--clr-text-muted);">No strands or exams linked yet.</p>
-      {% endif %}
-    </div>
-
     <div class="card" style="margin-bottom: var(--space-md);">
       <h2 class="card-title">✨ Import curriculum with AI</h2>
       <p class="page-subtitle" style="margin-bottom: var(--space-sm);">
@@ -302,4 +265,63 @@
 </div>
 
 {% include 'subjects/partials/subject_manage_modal.html' %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  const list = document.getElementById('subject-strand-list');
+  const button = document.getElementById('load-more-strands');
+  const sentinel = document.getElementById('strand-load-sentinel');
+  const status = document.getElementById('strand-load-status');
+  if (!list || !button || !sentinel) return;
+
+  let nextPage = button.dataset.nextPage;
+  let loading = false;
+  let autoLoadPaused = false;
+  const endpoint = '{% url "subjects:subject_strands_page" subject.slug %}';
+
+  async function loadNextPage() {
+    if (loading || !nextPage || button.hidden) return;
+    loading = true;
+    button.disabled = true;
+    button.textContent = 'Loading strands…';
+    status.textContent = 'Loading more curriculum strands…';
+    try {
+      const response = await fetch(endpoint + '?page=' + encodeURIComponent(nextPage), {
+        credentials: 'same-origin',
+        headers: {'Accept': 'application/json'}
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not load more strands.');
+      const template = document.createElement('template');
+      template.innerHTML = data.html;
+      list.appendChild(template.content);
+      nextPage = data.next_page ? String(data.next_page) : '';
+      button.dataset.nextPage = nextPage;
+      button.hidden = !data.has_more;
+      button.textContent = 'Load more strands';
+      status.textContent = data.has_more ? 'More strands will load as you scroll.' : 'All strands loaded.';
+    } catch (error) {
+      status.textContent = error.message;
+      button.textContent = 'Retry loading strands';
+      autoLoadPaused = true;
+    } finally {
+      loading = false;
+      button.disabled = false;
+    }
+  }
+
+  button.addEventListener('click', function () {
+    autoLoadPaused = false;
+    loadNextPage();
+  });
+  if ('IntersectionObserver' in window && !button.hidden) {
+    const observer = new IntersectionObserver(function (entries) {
+      if (!autoLoadPaused && entries.some(function (entry) { return entry.isIntersecting; })) loadNextPage();
+    }, {rootMargin: '320px 0px'});
+    observer.observe(sentinel);
+  }
+})();
+</script>
 {% endblock %}

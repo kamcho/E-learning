@@ -11,6 +11,8 @@ from django.core.exceptions import PermissionDenied
 from django.db.models import Count
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET, require_POST
+from django.core.paginator import Paginator
+from django.template.loader import render_to_string
 
 from core.ai.exceptions import AIServiceError
 from core.forms import QuestionCreateForm
@@ -61,6 +63,14 @@ from .curriculum_sync import (
     grade_curriculum_sync_candidates,
     prepare_subject_sync,
 )
+
+STRANDS_PER_PAGE = 20
+
+
+def _subject_strands_queryset(subject):
+    return subject.strands.annotate(
+        sub_strand_count=Count('sub_strands'),
+    ).order_by('order', 'name')
 
 
 def _is_curriculum_admin(user):
@@ -252,14 +262,14 @@ def _subject_list_post_action(request):
 
 
 @admin_curriculum_required
+@require_GET
 def subject_manage_meta(request, slug):
-    """JSON metadata and deletion impact for edit/delete modals."""
+    """Load subject editor choices and deletion impact only when a modal opens."""
     subject = get_object_or_404(
         Subject.objects.select_related('grade_level', 'discipline'),
         slug=slug,
     )
-    impact = build_subject_deletion_impact(subject)
-    return JsonResponse({
+    payload = {
         'id': subject.pk,
         'name': subject.name,
         'slug': subject.slug,
@@ -268,8 +278,13 @@ def subject_manage_meta(request, slug):
         'discipline': subject.discipline.name,
         'discipline_id': subject.discipline_id,
         'is_active': subject.is_active,
-        'impact': impact,
-    })
+    }
+    if request.GET.get('include_choices') == '1':
+        payload['grade_levels'] = list(GradeLevel.objects.order_by('name').values('id', 'name'))
+        payload['disciplines'] = list(Discipline.objects.order_by('name').values('id', 'name'))
+    if request.GET.get('include_impact', '1') != '0':
+        payload['impact'] = build_subject_deletion_impact(subject)
+    return JsonResponse(payload)
 
 
 @admin_curriculum_required
@@ -405,11 +420,9 @@ def subject_detail(request, slug):
         Subject.objects.select_related('grade_level', 'discipline'),
         slug=slug,
     )
-    strands = (
-        subject.strands
-        .annotate(sub_strand_count=Count('sub_strands'))
-        .order_by('order', 'name')
-    )
+    strand_paginator = Paginator(_subject_strands_queryset(subject), STRANDS_PER_PAGE)
+    strands_page = strand_paginator.get_page(1)
+    strands = strands_page.object_list
 
     action = request.POST.get('action', 'create_strand') if request.method == 'POST' else None
     subject_name_form = SubjectNameForm(instance=subject)
@@ -442,6 +455,12 @@ def subject_detail(request, slug):
             return redirect('subjects:subject_detail', slug=subject.slug)
         messages.error(request, 'Failed to update subject. Please correct the errors below.')
         form = StrandForm(initial={'subject': subject})
+    elif request.method == 'POST' and action == 'toggle_subject_status':
+        subject.is_active = not subject.is_active
+        subject.save(update_fields=['is_active', 'updated_at'])
+        status_label = 'activated' if subject.is_active else 'deactivated'
+        messages.success(request, f'{subject.name} was {status_label}.')
+        return redirect('subjects:subject_detail', slug=subject.slug)
     elif request.method == 'POST' and action == 'delete_subject':
         if request.POST.get('subject_id') and str(request.POST.get('subject_id')) != str(subject.pk):
             messages.error(request, 'Subject mismatch. Delete cancelled.')
@@ -580,11 +599,12 @@ def subject_detail(request, slug):
     return render(request, 'subjects/subject_detail.html', {
         'subject': subject,
         'strands': strands,
-        'strand_count': strands.count(),
+        'strand_count': strand_paginator.count,
+        'strands_has_more': strands_page.has_next(),
+        'strands_next_page': strands_page.next_page_number() if strands_page.has_next() else None,
         'form': form,
         'subject_name_form': subject_name_form,
         'subject_edit_form': subject_edit_form,
-        'subject_deletion_impact': build_subject_deletion_impact(subject),
         'curriculum_text': curriculum_text,
         'curriculum_preview': curriculum_preview,
         'curriculum_preview_token': curriculum_preview_token,
@@ -597,7 +617,30 @@ def subject_detail(request, slug):
         'objectives_import_warnings': objectives_import_warnings,
         'objectives_import_scope': 'subject',
         'subject_detail_post_url': detail_post_url,
-        **_subject_manage_modal_context(),
+    })
+
+
+@admin_curriculum_required
+@require_GET
+def subject_strands_page_view(request, slug):
+    subject = get_object_or_404(Subject, slug=slug)
+    try:
+        page_number = max(1, int(request.GET.get('page', 1)))
+    except (TypeError, ValueError):
+        page_number = 1
+    offset = (page_number - 1) * STRANDS_PER_PAGE
+    rows = list(_subject_strands_queryset(subject)[offset:offset + STRANDS_PER_PAGE + 1])
+    has_more = len(rows) > STRANDS_PER_PAGE
+    strands = rows[:STRANDS_PER_PAGE]
+    html = render_to_string(
+        'subjects/partials/strand_list_items.html',
+        {'strands': strands},
+        request=request,
+    )
+    return JsonResponse({
+        'html': html,
+        'has_more': has_more,
+        'next_page': page_number + 1 if has_more else None,
     })
 
 

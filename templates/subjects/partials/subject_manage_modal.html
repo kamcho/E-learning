@@ -176,8 +176,8 @@
 <script>
 (function () {
   var metaUrlTemplate = '{% url "subjects:subject_manage_meta" slug="__SLUG__" %}';
-  var gradeLevels = {{ grade_levels_json|default:"[]"|safe }};
-  var disciplines = {{ disciplines_json|default:"[]"|safe }};
+  var gradeLevels = [];
+  var disciplines = [];
 
   function fillSelect(select, options, selectedId) {
     select.innerHTML = '';
@@ -239,8 +239,14 @@
     }
   });
 
-  function fetchMeta(slug) {
+  function fetchMeta(slug, options) {
+    options = options || {};
     var url = metaUrlTemplate.replace('__SLUG__', encodeURIComponent(slug));
+    var params = new URLSearchParams();
+    if (options.choices) params.set('include_choices', '1');
+    if (options.impact) params.set('include_impact', '1');
+    else if (options.impact === false) params.set('include_impact', '0');
+    if (params.toString()) url += '?' + params.toString();
     return fetch(url, { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
       .then(function (r) {
         if (!r.ok) throw new Error('Failed to load subject details');
@@ -257,9 +263,6 @@
   var editGrade = document.getElementById('subject-edit-grade');
   var editDiscipline = document.getElementById('subject-edit-discipline');
 
-  fillSelect(editGrade, gradeLevels, '');
-  fillSelect(editDiscipline, disciplines, '');
-
   document.body.addEventListener('click', function (e) {
     var editBtn = e.target.closest('[data-subject-edit]');
     if (editBtn) {
@@ -267,7 +270,9 @@
       var slug = editBtn.getAttribute('data-subject-slug');
       var postAction = editBtn.getAttribute('data-post-action') || editForm.getAttribute('action') || window.location.pathname;
       editForm.setAttribute('action', postAction);
-      fetchMeta(slug).then(function (data) {
+      fetchMeta(slug, {choices: true, impact: false}).then(function (data) {
+        gradeLevels = data.grade_levels || [];
+        disciplines = data.disciplines || [];
         document.getElementById('subject-edit-modal-sub').textContent =
           data.grade_level + ' · ' + data.discipline;
         document.getElementById('subject-edit-id').value = data.id;
@@ -276,12 +281,7 @@
         document.getElementById('subject-edit-active').checked = !!data.is_active;
         fillSelect(editGrade, gradeLevels, data.grade_level_id);
         fillSelect(editDiscipline, disciplines, data.discipline_id);
-        renderImpactList(
-          document.getElementById('subject-edit-impact-list'),
-          document.getElementById('subject-edit-impact-empty'),
-          data.impact.rows,
-        );
-        document.getElementById('subject-edit-impact').hidden = false;
+        document.getElementById('subject-edit-impact').hidden = true;
         openOverlay(editOverlay);
       }).catch(function () {
         alert('Could not load subject details.');
@@ -294,7 +294,7 @@
       var dSlug = deleteBtn.getAttribute('data-subject-slug');
       var dPostAction = deleteBtn.getAttribute('data-post-action') || deleteForm.getAttribute('action') || window.location.pathname;
       deleteForm.setAttribute('action', dPostAction);
-      fetchMeta(dSlug).then(function (data) {
+      fetchMeta(dSlug, {impact: true}).then(function (data) {
         document.getElementById('subject-delete-modal-sub').textContent =
           'Delete “' + data.name + '” (' + data.grade_level + ')?';
         document.getElementById('subject-delete-id').value = data.id;
