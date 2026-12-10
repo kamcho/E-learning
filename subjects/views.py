@@ -17,7 +17,6 @@ from core.models import Option, Question
 
 from .curriculum_import import (
     CurriculumImportError,
-    build_kicd_curriculum_copy_prompt,
     create_curriculum,
     generate_curriculum_for_subject,
     load_curriculum_preview,
@@ -25,11 +24,10 @@ from .curriculum_import import (
     sign_curriculum_preview,
 )
 from .objectives_import import (
-    OBJECTIVES_IMPORT_UI_GUIDE,
     SUBSTRAND_OBJECTIVE_NAME_MAX,
     ObjectivesImportError,
-    build_kicd_objectives_copy_prompt,
     create_subject_objectives,
+    generate_subject_objectives,
     load_subject_objectives_preview,
     parse_subject_objectives_text,
     sign_subject_objectives_preview,
@@ -410,6 +408,7 @@ def subject_detail(request, slug):
     objectives_text = ''
     objectives_preview = None
     objectives_preview_token = ''
+    objectives_preview_source = ''
     objectives_import_warnings = []
 
     subject_edit_form = SubjectForm(instance=subject)
@@ -516,6 +515,16 @@ def subject_detail(request, slug):
                 messages.warning(request, warning)
         except (AIServiceError, ObjectivesImportError) as exc:
             messages.error(request, str(exc))
+    elif request.method == 'POST' and action == 'generate_objectives':
+        form = StrandForm(initial={'subject': subject})
+        try:
+            objectives_preview, objectives_import_warnings = generate_subject_objectives(subject)
+            objectives_preview_token = sign_subject_objectives_preview(objectives_preview)
+            objectives_preview_source = 'generated'
+            for warning in objectives_import_warnings:
+                messages.warning(request, warning)
+        except (AIServiceError, ObjectivesImportError) as exc:
+            messages.error(request, str(exc))
     elif request.method == 'POST' and action == 'import_objectives':
         form = StrandForm(initial={'subject': subject})
         try:
@@ -571,11 +580,9 @@ def subject_detail(request, slug):
         'objectives_text': objectives_text,
         'objectives_preview': objectives_preview,
         'objectives_preview_token': objectives_preview_token,
+        'objectives_preview_source': objectives_preview_source,
         'objectives_import_warnings': objectives_import_warnings,
-        'objectives_import_format_guide': OBJECTIVES_IMPORT_UI_GUIDE,
         'objectives_import_scope': 'subject',
-        'curriculum_copy_prompt_text': build_kicd_curriculum_copy_prompt(subject),
-        'objectives_copy_prompt_text': build_kicd_objectives_copy_prompt(subject),
         'subject_detail_post_url': detail_post_url,
         **_subject_manage_modal_context(),
     })

@@ -57,6 +57,10 @@ Return only JSON with this shape:
 Keep strand_name and sub_strand_name wording from the document (without leading numbers like 1.0 / 1.1).
 Preserve outcome wording; outcomes belong on sub-strands only."""
 
+GENERATE_SUBJECT_OBJECTIVES_SYSTEM_PROMPT = """Prepare a draft of specific learning outcomes for the supplied Kenya CBC grade and subject. The user message contains the exact strand and sub-strand names already in the system. Return only JSON in this shape:
+{"sub_strands":[{"strand_name":"exact supplied strand name","sub_strand_name":"exact supplied sub-strand name","objectives":["specific learner outcome"]}]}
+Use the official Kenya CBC/KICD curriculum to the best of your knowledge. Include only outcomes that belong to the exact supplied grade, subject, strand, and sub-strand. Preserve official wording as closely as possible. Do not invent outcomes or rename curriculum items. Omit a sub-strand if you cannot provide reliable outcomes for it. Do not include learning experiences, assessment rubrics, activities, or teacher guidance."""
+
 def build_kicd_objectives_copy_prompt(subject):
     """
     Prompt for Claude/ChatGPT: look up this subject's KICD design online and
@@ -433,6 +437,43 @@ def parse_subject_objectives_text(text, subject, *, client=None):
     except json.JSONDecodeError as exc:
         raise ObjectivesImportError(
             'The AI response was not valid JSON. Please try parsing again.'
+        ) from exc
+    return _validate_subject_objectives_payload(
+        parsed,
+        subject=subject,
+        max_name_length=SUBSTRAND_OBJECTIVE_NAME_MAX,
+    )
+
+
+def generate_subject_objectives(subject, *, client=None):
+    """Generate a reviewable objectives draft for the subject's existing sub-strands."""
+    catalog = _subject_sub_strand_catalog(subject)
+    if catalog.startswith('(none yet'):
+        raise ObjectivesImportError(
+            'Add strands and sub-strands before generating learning outcomes.'
+        )
+
+    grade = subject.grade_level
+    discipline = getattr(subject, 'discipline', None)
+    client = client or OpenAIClient(max_tokens=8192)
+    response = client.chat(
+        system_prompt=GENERATE_SUBJECT_OBJECTIVES_SYSTEM_PROMPT,
+        user_prompt=(
+            'Generate a draft of the learning outcomes for these existing curriculum items. '
+            'Use exact names from the catalog; output JSON only.\n'
+            f'Grade: {grade.name} ({grade.get_level_display()})\n'
+            f'Subject: {subject.name}\n'
+            f'Discipline: {discipline.name if discipline else "Not specified"}\n'
+            f'Existing strand and sub-strand catalog:\n{catalog}'
+        ),
+        temperature=0,
+        json_mode=True,
+    )
+    try:
+        parsed = json.loads(response)
+    except json.JSONDecodeError as exc:
+        raise ObjectivesImportError(
+            'OpenAI did not return valid objectives JSON. Please try again.'
         ) from exc
     return _validate_subject_objectives_payload(
         parsed,

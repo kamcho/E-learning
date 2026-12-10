@@ -205,7 +205,6 @@
       <p class="page-subtitle" style="margin-bottom: var(--space-sm);">
         Generate a draft for {{ subject.grade_level.name }} {{ subject.name }} with OpenAI, review it, then approve the import. Nothing is saved until you approve it.
       </p>
-      {% include 'subjects/partials/copy_external_ai_prompt.html' with copy_prompt_id='kicd-curriculum-copy-prompt' copy_prompt_text=curriculum_copy_prompt_text copy_prompt_summary='Copy prompt: full KICD (strands, sub-strands & learning outcomes)' copy_prompt_lead='Optional. Use this only if you still need strands and sub-strands created. For objectives, use the prompt under Import objectives — it already lists the strands and sub-strands in this subject.' %}
       <form method="post" style="margin-bottom: var(--space-md);">
         {% csrf_token %}
         <input type="hidden" name="action" value="generate_curriculum">

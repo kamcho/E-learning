@@ -1,31 +1,40 @@
 <div class="card" style="margin-bottom: var(--space-md);">
   <h2 class="card-title">✨ Import objectives with AI</h2>
   <p class="page-subtitle" style="margin-bottom: var(--space-sm); font-size: 0.88rem;">
-    Strands and sub-strands are already in Soma Smart. Copy the prompt into Claude or ChatGPT
-    (with web search). It looks up KICD for this subject and returns the objectives.
-    Paste that result below and Parse with AI creates them.
+    Generate a draft for {{ subject.grade_level.name }} {{ subject.name }} using OpenAI. Review the outcomes and approve them before anything is saved.
   </p>
-  {% include 'subjects/partials/objectives_import_format_guide.html' %}
-  {% include 'subjects/partials/copy_external_ai_prompt.html' with copy_prompt_id='kicd-objectives-copy-prompt' copy_prompt_text=objectives_copy_prompt_text copy_prompt_summary='Copy prompt (lists your strands and sub-strands)' copy_prompt_lead='Paste this into Claude or ChatGPT. The model fetches KICD objectives for the strands and sub-strands listed in the prompt. Copy its JSON reply into Objectives text below.' %}
-  <form method="post" novalidate>
+  <form method="post" style="margin-bottom: var(--space-md);">
     {% csrf_token %}
-    <input type="hidden" name="action" value="parse_objectives">
-    <label class="form-label" for="objectives-text">Objectives text</label>
-    <textarea
-      class="curriculum-paste"
-      id="objectives-text"
-      name="objectives_text"
-      maxlength="40000"
-      required
-    >{{ objectives_text }}</textarea>
-    <button type="submit" class="btn btn-secondary" style="width: 100%; justify-content: center; margin-top: var(--space-sm);">
-      Parse with AI
+    <input type="hidden" name="action" value="generate_objectives">
+    <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">
+      Generate {{ subject.name }} objectives with OpenAI
     </button>
   </form>
 
+  <details style="margin-bottom: var(--space-sm);">
+    <summary style="cursor: pointer; font-size: 0.88rem; font-weight: 600;">Or paste source outcomes</summary>
+    <p class="page-subtitle" style="margin: var(--space-sm) 0; font-size: 0.84rem;">OpenAI will organize the pasted KICD outcomes and match them to this subject’s existing sub-strands.</p>
+    <form method="post" novalidate>
+      {% csrf_token %}
+      <input type="hidden" name="action" value="parse_objectives">
+      <label class="form-label" for="objectives-text">Objectives text</label>
+      <textarea
+        class="curriculum-paste"
+        id="objectives-text"
+        name="objectives_text"
+        maxlength="40000"
+        required
+      >{{ objectives_text }}</textarea>
+      <button type="submit" class="btn btn-secondary" style="width: 100%; justify-content: center; margin-top: var(--space-sm);">
+        Organize pasted outcomes with OpenAI
+      </button>
+    </form>
+  </details>
+
   {% if objectives_preview %}
   <div style="margin-top: var(--space-md);">
-    <h3 style="font-size: 0.95rem; font-weight: 700; margin-bottom: var(--space-sm);">Review parsed objectives</h3>
+    <h3 style="font-size: 0.95rem; font-weight: 700; margin-bottom: var(--space-sm);">{% if objectives_preview_source == 'generated' %}Review AI-generated objectives{% else %}Review parsed objectives{% endif %}</h3>
+    <p class="page-subtitle" style="font-size: 0.84rem;">Check the strand matches and learning outcomes. Approving will add the outcomes shown below.</p>
     {% if objectives_import_warnings %}
     <ul style="margin:0 0 var(--space-md);padding-left:1.2rem;font-size:0.85rem;color:#92400e;">
       {% for warning in objectives_import_warnings %}
@@ -60,7 +69,7 @@
       <input type="hidden" name="action" value="import_objectives">
       <input type="hidden" name="preview_token" value="{{ objectives_preview_token }}">
       <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">
-        Confirm and create objectives
+        Approve and import objectives
       </button>
     </form>
   </div>
