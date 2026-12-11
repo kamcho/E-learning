@@ -1063,3 +1063,53 @@ class CurriculumProgressTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Question bank progress')
         self.assertContains(response, '1/2 sub-strands at 7+ questions')
+
+
+class KICDIndexDocumentTests(TestCase):
+    SAMPLE_HTML = """
+    <details class="kss-document">
+      <summary>Biology<br /><span>Read Curriculum</span></summary>
+      <p><iframe src="https://drive.google.com/file/d/AAA/preview" title="Grade 10 Biology"></iframe></p>
+    </details>
+    <details class="kss-document">
+      <summary>Christian Religious Education<br /><span>Read Curriculum</span></summary>
+      <p><iframe src="https://drive.google.com/file/d/BBB/preview" title="Grade 10 CRE"></iframe></p>
+    </details>
+  # kss-grade11
+    <details class="kss-document">
+      <summary>Biology<br /><span>Read Curriculum</span></summary>
+      <p><iframe src="https://drive.google.com/file/d/CCC/preview" title="Grade 11 Biology"></iframe></p>
+    </details>
+    """
+
+    def setUp(self):
+        grade = GradeLevel.objects.create(name='Grade 10', slug='grade-10', level='Senior School')
+        discipline = Discipline.objects.create(name='Sciences', slug='sciences')
+        self.biology = Subject.objects.create(
+            name='Biology',
+            slug='biology-grade-10',
+            grade_level=grade,
+            discipline=discipline,
+        )
+        self.cre = Subject.objects.create(
+            name='Christian Religious Education',
+            slug='cre-grade-10',
+            grade_level=grade,
+            discipline=discipline,
+        )
+
+    def test_collect_index_documents_filters_grade(self):
+        from subjects.kicd_source import _collect_index_documents
+
+        docs = _collect_index_documents(self.SAMPLE_HTML, 'Grade 10')
+        drive_ids = {doc['document_url'].split('/d/')[1].split('/')[0] for doc in docs}
+        self.assertEqual(drive_ids, {'AAA', 'BBB'})
+
+    def test_pick_document_matches_subject_aliases(self):
+        from subjects.kicd_source import _collect_index_documents, _pick_document_for_subject
+
+        docs = _collect_index_documents(self.SAMPLE_HTML, 'Grade 10')
+        biology = _pick_document_for_subject(self.biology, docs)
+        cre = _pick_document_for_subject(self.cre, docs)
+        self.assertIn('AAA', biology['document_url'])
+        self.assertIn('BBB', cre['document_url'])

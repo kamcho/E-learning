@@ -156,6 +156,49 @@ def _drive_file_id(url):
     return parse_qs(parsed.query).get('id', [None])[0]
 
 
+def _download_drive_pdf_bytes(file_id):
+    """Download a public Google Drive file (KICD-hosted curriculum PDFs)."""
+    session = requests.Session()
+    session.headers.update(REQUEST_HEADERS)
+    download_url = f'https://drive.google.com/uc?export=download&id={file_id}'
+    content, final_url = _get_limited_response(
+        download_url,
+        max_bytes=MAX_PDF_BYTES,
+        allowed_hosts={
+            'drive.google.com', 'drive.usercontent.google.com',
+            'googleusercontent.com', 'www.google.com',
+        },
+    )
+    if content.startswith(b'%PDF'):
+        return content, final_url
+
+    confirm_token = None
+    for pattern in (
+        rb'name="confirm" value="([^"]+)"',
+        rb'confirm=([0-9A-Za-z_-]+)',
+        rb'name="uuid" value="([^"]+)"',
+    ):
+        match = re.search(pattern, content)
+        if match:
+            confirm_token = match.group(1).decode('ascii', 'ignore')
+            break
+    if confirm_token:
+        confirmed_url = (
+            f'https://drive.google.com/uc?export=download&id={file_id}&confirm={confirm_token}'
+        )
+        content, final_url = _get_limited_response(
+            confirmed_url,
+            max_bytes=MAX_PDF_BYTES,
+            allowed_hosts={
+                'drive.google.com', 'drive.usercontent.google.com',
+                'googleusercontent.com', 'www.google.com',
+            },
+        )
+    if content.startswith(b'%PDF'):
+        return content, final_url
+    raise KICDSourceError('The KICD curriculum link did not return a readable PDF document.')
+
+
 def _download_pdf(url):
     file_id = _drive_file_id(url)
     if not file_id:
@@ -165,30 +208,10 @@ def _download_pdf(url):
             allowed_hosts={'kicd.ac.ke', 'www.kicd.ac.ke'},
         )
     else:
-        download_url = f'https://drive.google.com/uc?export=download&id={file_id}'
-        content, final_url = _get_limited_response(
-            download_url,
-            max_bytes=MAX_PDF_BYTES,
-            allowed_hosts={
-                'drive.google.com', 'drive.usercontent.google.com',
-                'googleusercontent.com', 'www.google.com',
-            },
-        )
-        if not content.startswith(b'%PDF'):
-            confirmation = re.search(rb'name="confirm" value="([^"]+)"', content)
-            if confirmation:
-                confirmed_url = (
-                    f'https://drive.google.com/uc?export=download&id={file_id}'
-                    f'&confirm={confirmation.group(1).decode("ascii", "ignore")} '
-                ).strip()
-                content, final_url = _get_limited_response(
-                    confirmed_url,
-                    max_bytes=MAX_PDF_BYTES,
-                    allowed_hosts={
-                        'drive.google.com', 'drive.usercontent.google.com',
-                        'googleusercontent.com', 'www.google.com',
-                    },
-                )
+        try:
+            content, final_url = _download_drive_pdf_bytes(file_id)
+        except KICDSourceError:
+            raise
     if not content.startswith(b'%PDF'):
         raise KICDSourceError('The KICD curriculum link did not return a readable PDF document.')
     return content, final_url
@@ -224,6 +247,171 @@ def _extract_curriculum_text(pdf_content):
             'No AI-only substitute was used.'
         )
     return extracted
+
+
+def _document_matches_grade(grade_name, *text_parts):
+    match = re.search(r'grade\s*(\d+)', grade_name or '', re.IGNORECASE)
+    if not match:
+        return True
+    required = match.group(1)
+    combined = ' '.join(part for part in text_parts if part)
+    return bool(re.search(rf'grade\s*{re.escape(required)}\b', combined, re.IGNORECASE))
+
+
+def _collect_index_documents(index_html, grade_name):
+    """Parse the official KICD library HTML (Drive iframes + subject summaries)."""
+    documents = []
+    seen_urls = set()
+
+    for match in re.finditer(
+        r'<details[^>]*class="[^"]*kss-document[^"]*"[^>]*>(.*?)</details>',
+        index_html,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        block = match.group(1)
+        summary_match = re.search(r'<summary>\s*(.*?)</summary>', block, flags=re.IGNORECASE | re.DOTALL)
+        iframe_match = re.search(
+            r'<iframe[^>]+src="(https://drive\.google\.com/file/d/[^"]+)"[^>]*(?:title="([^"]*)")?',
+            block,
+            flags=re.IGNORECASE,
+        )
+        if not iframe_match:
+            continue
+        document_url = iframe_match.group(1).strip()
+        iframe_title = (iframe_match.group(2) or '').strip()
+        summary_text = re.sub(r'<[^>]+>', ' ', summary_match.group(1) if summary_match else '')
+        summary_text = re.sub(r'\s+', ' ', summary_text).strip()
+        subject_hint = summary_text.split(' Read Curriculum', 1)[0].strip() or iframe_title
+        title = iframe_title or f'{grade_name} {subject_hint}'.strip()
+        if not _document_matches_grade(grade_name, title, subject_hint, iframe_title):
+            continue
+        drive_id = _drive_file_id(document_url)
+        if not drive_id:
+            continue
+        canonical = f'https://drive.google.com/file/d/{drive_id}/view'
+        if canonical in seen_urls:
+            continue
+        seen_urls.add(canonical)
+        documents.append({
+            'title': title,
+            'subject_hint': subject_hint,
+            'document_url': canonical,
+        })
+
+    for match in re.finditer(
+        r'<iframe[^>]+src="(https://drive\.google\.com/file/d/[^"]+)"[^>]*title="([^"]+)"',
+        index_html,
+        flags=re.IGNORECASE,
+    ):
+        document_url = match.group(1).strip()
+        title = match.group(2).strip()
+        if not _document_matches_grade(grade_name, title):
+            continue
+        drive_id = _drive_file_id(document_url)
+        if not drive_id:
+            continue
+        canonical = f'https://drive.google.com/file/d/{drive_id}/view'
+        if canonical in seen_urls:
+            continue
+        seen_urls.add(canonical)
+        documents.append({
+            'title': title,
+            'subject_hint': title,
+            'document_url': canonical,
+        })
+
+    return documents
+
+
+def _pick_document_for_subject(subject, documents):
+    if not documents:
+        return None
+    aliases = [_normalized(alias) for alias in _subject_aliases(subject)]
+    best = None
+    best_score = 0
+    for row in documents:
+        blob = _normalized(' '.join((row.get('title') or '', row.get('subject_hint') or '')))
+        score = 0
+        for alias in aliases:
+            if not alias:
+                continue
+            if alias == _normalized(row.get('subject_hint') or ''):
+                score = max(score, 100)
+            elif alias in blob:
+                score = max(score, 80 if len(alias) > 6 else 60)
+            elif blob and blob in alias:
+                score = max(score, 70)
+        if score > best_score:
+            best_score = score
+            best = row
+    return best if best_score >= 60 else None
+
+
+def _resolve_official_document_url(subject, index_url, provided_url=None):
+    grade_name = subject.grade_level.name
+    if provided_url:
+        provided_url = provided_url.strip()
+        return (
+            f'{grade_name} {subject.name} KICD curriculum design (provided URL)',
+            provided_url,
+        )
+
+    index_bytes, _ = _get_limited_response(
+        index_url,
+        max_bytes=MAX_INDEX_BYTES,
+        allowed_hosts={'kicd.ac.ke', 'www.kicd.ac.ke'},
+    )
+    index_html = index_bytes.decode('utf-8', errors='replace')
+    documents = _collect_index_documents(index_html, grade_name)
+    matched = _pick_document_for_subject(subject, documents)
+    if matched:
+        return matched['title'], matched['document_url']
+
+    return _find_official_document(subject, index_url)
+
+
+def _fetch_document_text_via_openai(subject, *, title, document_url, index_url):
+    """
+    When Google Drive blocks server-side PDF download, ask OpenAI web search to
+    read the official KICD-linked document and return curriculum text.
+    """
+    grade_name = subject.grade_level.name
+    aliases = ', '.join(_subject_aliases(subject))
+    prompt = (
+        'Retrieve curriculum text from the official KICD curriculum design linked below. '
+        'Use only that official source. Return plain text containing strand headings, '
+        'sub-strand headings, and specific learning outcomes when present. '
+        'Copy faithfully from the document; do not invent content. '
+        'If the document cannot be accessed, return an empty string.\n'
+        f'Grade: {grade_name}\n'
+        f'Subject: {subject.name}\n'
+        f'Subject aliases: {aliases}\n'
+        f'Official KICD library page: {index_url}\n'
+        f'Official document URL: {document_url}\n'
+        f'Document title: {title}'
+    )
+    try:
+        text, _cited = OpenAIClient(timeout=120, max_tokens=16000).web_search(
+            system_prompt=(
+                'You extract official Kenya KICD CBC curriculum text from verified KICD sources. '
+                'Do not use third-party copies. Return curriculum text only.'
+            ),
+            user_prompt=prompt,
+            max_output_tokens=16000,
+        )
+    except AIServiceError as exc:
+        raise KICDSourceError(
+            f'Could not retrieve curriculum text from the official KICD source via OpenAI: {exc}'
+        ) from exc
+    cleaned = (text or '').strip()
+    if len(cleaned) < 400:
+        raise KICDSourceError(
+            'The official KICD document could not be downloaded or read automatically. '
+            'Try again later, or import this subject from its subject page.'
+        )
+    if len(cleaned) > MAX_SOURCE_TEXT_CHARS:
+        cleaned = cleaned[:MAX_SOURCE_TEXT_CHARS]
+    return cleaned
 
 
 def _find_official_document(subject, index_url):
@@ -355,29 +543,47 @@ def _validate_pdf_identity(pdf_content, subject):
 
 
 def get_kicd_curriculum_source(subject, document_url=None):
-    """Download the supplied KICD PDF, or use web search for callers without a URL."""
+    """Resolve the official KICD document, extract text from PDF or OpenAI web read."""
     grade_name = subject.grade_level.name
     category = _grade_source_category(grade_name)
     index_url = KICD_INDEX_URLS[category]
-    if document_url:
-        document_url = document_url.strip()
-        parsed = urlparse(document_url)
+    provided_url = (document_url or '').strip() or None
+    if provided_url:
+        parsed = urlparse(provided_url)
         if parsed.scheme != 'https' or parsed.hostname not in {
             'kicd.ac.ke', 'www.kicd.ac.ke', 'drive.google.com', 'docs.google.com',
         }:
             raise KICDSourceError(
                 'Paste a direct HTTPS PDF URL from kicd.ac.ke or a Google Drive link published by KICD.'
             )
-        title = f'{grade_name} {subject.name} KICD curriculum design (provided URL)'
-    else:
-        title, document_url = _find_official_document(subject, index_url)
-    pdf_content, _final_document_url = _download_pdf(document_url)
-    _validate_pdf_identity(pdf_content, subject)
-    source = KICDCurriculumSource(
+
+    title, resolved_url = _resolve_official_document_url(subject, index_url, provided_url)
+    text = None
+    pdf_error = None
+    try:
+        pdf_content, _final_document_url = _download_pdf(resolved_url)
+        _validate_pdf_identity(pdf_content, subject)
+        text = _extract_curriculum_text(pdf_content)
+    except KICDSourceError as exc:
+        pdf_error = exc
+
+    if text is None:
+        try:
+            text = _fetch_document_text_via_openai(
+                subject,
+                title=title,
+                document_url=resolved_url,
+                index_url=index_url,
+            )
+        except KICDSourceError:
+            if pdf_error:
+                raise pdf_error
+            raise
+
+    return KICDCurriculumSource(
         title=title,
         index_url=index_url,
-        document_url=document_url,
-        text=_extract_curriculum_text(pdf_content),
+        document_url=resolved_url,
+        text=text,
         retrieved_at=timezone.now().isoformat(),
     )
-    return source

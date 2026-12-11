@@ -340,7 +340,7 @@
     <header class="sync-dialog-head">
       <div>
         <h2 id="grade-sync-title" style="margin:0;font-size:1.15rem;">Sync {{ active_grade.name }} curriculum</h2>
-        <p id="grade-sync-description" class="page-subtitle" style="margin:.25rem 0 0;font-size:.84rem;">For each subject, paste the official KICD PDF or Google Drive link. Soma Smart checks that the document matches the grade and subject, then OpenAI extracts missing curriculum for your review.</p>
+        <p id="grade-sync-description" class="page-subtitle" style="margin:.25rem 0 0;font-size:.84rem;">Soma Smart loads each subject’s official KICD curriculum design, uses OpenAI to extract missing strands, sub-strands, and outcomes, and waits for your approval before anything is saved.</p>
       </div>
       <button type="button" class="sync-close" id="close-grade-sync" aria-label="Close sync dialog">&times;</button>
     </header>
@@ -479,27 +479,7 @@
     card.appendChild(heading);
 
     if (!draft.preview) {
-      if (draft.needsUrl) {
-        const urlLabel = addText(card, 'label', 'Paste this subject’s official KICD PDF or Drive link');
-        urlLabel.style.display = 'grid';
-        urlLabel.style.gap = '.4rem';
-        urlLabel.style.marginTop = '.75rem';
-        const urlInput = document.createElement('input');
-        urlInput.type = 'url';
-        urlInput.required = true;
-        urlInput.placeholder = 'https://drive.google.com/file/d/… or https://kicd.ac.ke/…pdf';
-        urlInput.value = draft.documentUrl || '';
-        urlInput.autocomplete = 'url';
-        urlInput.style.width = '100%';
-        urlInput.style.padding = '.6rem';
-        urlInput.addEventListener('input', function () {
-          draft.documentUrl = urlInput.value.trim();
-          actionButton.disabled = batchDrafts.some(function (item) {
-            return item.needsUrl && (!item.documentUrl || !/^https:\/\//i.test(item.documentUrl));
-          });
-        });
-        urlLabel.appendChild(urlInput);
-      }
+      if (draft.pending) addText(card, 'p', 'Fetching official KICD document and extracting draft…', 'page-subtitle');
       if (draft.error) addText(card, 'p', draft.error, 'sync-draft-error');
       draft.checkbox = checkbox;
       draft.card = card;
@@ -556,14 +536,12 @@
     list.replaceChildren();
     batchDrafts.forEach(renderDraft);
     const valid = batchDrafts.filter(function (draft) { return draft.preview; }).length;
-    const needsUrls = batchDrafts.some(function (draft) { return draft.needsUrl; });
-    if (needsUrls) {
-      actionButton.textContent = 'Extract curriculum from these URLs';
-      actionButton.disabled = batchDrafts.some(function (draft) {
-        return draft.needsUrl && (!draft.documentUrl || !/^https:\/\//i.test(draft.documentUrl));
-      });
-      skipButton.hidden = false;
-      setStatus('Paste a KICD PDF or Drive link for each subject in this batch, then extract the drafts.');
+    const extracting = batchDrafts.some(function (draft) { return draft.pending; });
+    if (extracting) {
+      actionButton.textContent = 'Extracting from KICD…';
+      actionButton.disabled = true;
+      skipButton.hidden = true;
+      setStatus('Loading official KICD curriculum documents and preparing drafts for review…');
     } else if (valid) {
       actionButton.textContent = 'Approve selected drafts and continue';
       actionButton.disabled = false;
@@ -593,34 +571,32 @@
     if (cursor >= candidates.length) { finish(); return; }
     list.replaceChildren();
     batchDrafts = candidates.slice(cursor, cursor + batchSize).map(function (subject) {
-      return {subject: subject, needsUrl: true, documentUrl: ''};
+      return {subject: subject, pending: true};
     });
     cursor += batchDrafts.length;
-    setBusy(false);
     renderBatch();
+    prepareCurrentBatch();
   }
   async function prepareCurrentBatch() {
-    if (batchDrafts.some(function (draft) { return draft.needsUrl && !draft.documentUrl; })) {
-      setStatus('Paste a URL for each subject before extracting.');
-      return;
-    }
     setBusy(true);
     skipButton.hidden = true;
-    actionButton.textContent = 'Extracting curriculum…';
+    actionButton.textContent = 'Extracting from KICD…';
     for (const draft of batchDrafts) {
-      if (!draft.needsUrl) continue;
-      draft.needsUrl = false;
-      setStatus('Checking the KICD document and extracting curriculum for ' + draft.subject.name + '…');
+      if (draft.preview || draft.error) continue;
+      draft.pending = true;
+      renderBatch();
+      setStatus('Loading official KICD curriculum for ' + draft.subject.name + '…');
       try {
         const data = await postForm(prepareUrl, {
-          subject_id: String(draft.subject.id),
-          document_url: draft.documentUrl
+          subject_id: String(draft.subject.id)
         });
         draft.preview = data.preview;
+        draft.pending = false;
         prepared += 1;
         updateSummary();
       } catch (error) {
         draft.error = error.message;
+        draft.pending = false;
         runIssues.push(draft.subject.name + ': ' + error.message);
         markResolved(draft.subject);
       }
@@ -704,9 +680,9 @@
         finish();
         setStatus('All active subjects in this grade already have strands, sub-strands, and learning outcomes.');
       } else {
-        actionButton.textContent = 'Add KICD links for first batch (' + Math.min(batchSize, candidates.length) + ')';
+        actionButton.textContent = 'Fetch from KICD — first batch (' + Math.min(batchSize, candidates.length) + ')';
         actionButton.disabled = false;
-        setStatus(candidates.length + ' active subject(s) need curriculum data. Paste a KICD document URL for each subject; extraction is prepared in groups of ' + batchSize + ' for your review.');
+        setStatus(candidates.length + ' active subject(s) need curriculum data. Extraction runs in groups of ' + batchSize + ' from the official KICD library for your review.');
       }
     } catch (error) {
       actionButton.disabled = true;
@@ -717,7 +693,6 @@
   actionButton.addEventListener('click', function () {
     if (busy) return;
     if (batchDrafts.length && batchDrafts.some(function (draft) { return draft.preview; })) approveBatch();
-    else if (batchDrafts.some(function (draft) { return draft.needsUrl; })) prepareCurrentBatch();
     else prepareNextBatch();
   });
   skipButton.addEventListener('click', function () {
