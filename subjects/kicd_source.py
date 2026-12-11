@@ -354,12 +354,23 @@ def _validate_pdf_identity(pdf_content, subject):
         )
 
 
-def get_kicd_curriculum_source(subject):
-    """Always use OpenAI web search to find, verify, and extract the official KICD design."""
+def get_kicd_curriculum_source(subject, document_url=None):
+    """Download the supplied KICD PDF, or use web search for callers without a URL."""
     grade_name = subject.grade_level.name
     category = _grade_source_category(grade_name)
     index_url = KICD_INDEX_URLS[category]
-    title, document_url = _find_official_document(subject, index_url)
+    if document_url:
+        document_url = document_url.strip()
+        parsed = urlparse(document_url)
+        if parsed.scheme != 'https' or parsed.hostname not in {
+            'kicd.ac.ke', 'www.kicd.ac.ke', 'drive.google.com', 'docs.google.com',
+        }:
+            raise KICDSourceError(
+                'Paste a direct HTTPS PDF URL from kicd.ac.ke or a Google Drive link published by KICD.'
+            )
+        title = f'{grade_name} {subject.name} KICD curriculum design (provided URL)'
+    else:
+        title, document_url = _find_official_document(subject, index_url)
     pdf_content, _final_document_url = _download_pdf(document_url)
     _validate_pdf_identity(pdf_content, subject)
     source = KICDCurriculumSource(

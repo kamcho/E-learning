@@ -245,12 +245,14 @@ def _generate_missing_objectives(subject, requested, source, client=None):
     return list(blocks_by_key.values()), warnings
 
 
-def prepare_subject_sync(subject):
+def prepare_subject_sync(subject, document_url):
     """Generate a signed preview for one subject without saving curriculum data."""
     if not subject.is_active:
         raise CurriculumSyncError('Only active subjects can be synced.')
+    if not document_url or not document_url.strip():
+        raise CurriculumSyncError('Paste the official KICD PDF URL for this subject.')
 
-    source = get_kicd_curriculum_source(subject)
+    source = get_kicd_curriculum_source(subject, document_url=document_url)
 
     active_strands = list(
         Strand.objects.filter(subject=subject, is_active=True)

@@ -807,7 +807,10 @@ def prepare_grade_curriculum_sync_subject_view(request, grade_slug):
         is_active=True,
     )
     try:
-        preview = prepare_subject_sync(subject)
+        preview = prepare_subject_sync(
+            subject,
+            request.POST.get('document_url', '').strip(),
+        )
     except (AIServiceError, CurriculumImportError, ObjectivesImportError, CurriculumSyncError) as exc:
         return JsonResponse({'error': str(exc)}, status=400)
     return JsonResponse({'preview': preview})

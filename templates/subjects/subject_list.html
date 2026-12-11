@@ -340,7 +340,7 @@
     <header class="sync-dialog-head">
       <div>
         <h2 id="grade-sync-title" style="margin:0;font-size:1.15rem;">Sync {{ active_grade.name }} curriculum</h2>
-        <p id="grade-sync-description" class="page-subtitle" style="margin:.25rem 0 0;font-size:.84rem;">OpenAI searches the official KICD curriculum library for each subject. Soma Smart verifies and downloads the linked PDF, then OpenAI extracts missing items for your review before approval.</p>
+        <p id="grade-sync-description" class="page-subtitle" style="margin:.25rem 0 0;font-size:.84rem;">For each subject, paste the official KICD PDF or Google Drive link. Soma Smart checks that the document matches the grade and subject, then OpenAI extracts missing curriculum for your review.</p>
       </div>
       <button type="button" class="sync-close" id="close-grade-sync" aria-label="Close sync dialog">&times;</button>
     </header>
@@ -479,7 +479,28 @@
     card.appendChild(heading);
 
     if (!draft.preview) {
-      addText(card, 'p', draft.error, 'sync-draft-error');
+      if (draft.needsUrl) {
+        const urlLabel = addText(card, 'label', 'Paste this subject’s official KICD PDF or Drive link');
+        urlLabel.style.display = 'grid';
+        urlLabel.style.gap = '.4rem';
+        urlLabel.style.marginTop = '.75rem';
+        const urlInput = document.createElement('input');
+        urlInput.type = 'url';
+        urlInput.required = true;
+        urlInput.placeholder = 'https://drive.google.com/file/d/… or https://kicd.ac.ke/…pdf';
+        urlInput.value = draft.documentUrl || '';
+        urlInput.autocomplete = 'url';
+        urlInput.style.width = '100%';
+        urlInput.style.padding = '.6rem';
+        urlInput.addEventListener('input', function () {
+          draft.documentUrl = urlInput.value.trim();
+          actionButton.disabled = batchDrafts.some(function (item) {
+            return item.needsUrl && (!item.documentUrl || !/^https:\/\//i.test(item.documentUrl));
+          });
+        });
+        urlLabel.appendChild(urlInput);
+      }
+      if (draft.error) addText(card, 'p', draft.error, 'sync-draft-error');
       draft.checkbox = checkbox;
       draft.card = card;
       list.appendChild(card);
@@ -535,7 +556,15 @@
     list.replaceChildren();
     batchDrafts.forEach(renderDraft);
     const valid = batchDrafts.filter(function (draft) { return draft.preview; }).length;
-    if (valid) {
+    const needsUrls = batchDrafts.some(function (draft) { return draft.needsUrl; });
+    if (needsUrls) {
+      actionButton.textContent = 'Extract curriculum from these URLs';
+      actionButton.disabled = batchDrafts.some(function (draft) {
+        return draft.needsUrl && (!draft.documentUrl || !/^https:\/\//i.test(draft.documentUrl));
+      });
+      skipButton.hidden = false;
+      setStatus('Paste a KICD PDF or Drive link for each subject in this batch, then extract the drafts.');
+    } else if (valid) {
       actionButton.textContent = 'Approve selected drafts and continue';
       actionButton.disabled = false;
       skipButton.hidden = false;
@@ -560,31 +589,41 @@
       runIssues.forEach(function (issue) { addText(list, 'p', issue, 'sync-draft-error'); });
     }
   }
-  async function prepareNextBatch() {
+  function prepareNextBatch() {
     if (cursor >= candidates.length) { finish(); return; }
+    list.replaceChildren();
+    batchDrafts = candidates.slice(cursor, cursor + batchSize).map(function (subject) {
+      return {subject: subject, needsUrl: true, documentUrl: ''};
+    });
+    cursor += batchDrafts.length;
+    setBusy(false);
+    renderBatch();
+  }
+  async function prepareCurrentBatch() {
+    if (batchDrafts.some(function (draft) { return draft.needsUrl && !draft.documentUrl; })) {
+      setStatus('Paste a URL for each subject before extracting.');
+      return;
+    }
     setBusy(true);
     skipButton.hidden = true;
-    actionButton.textContent = 'Preparing drafts…';
-    list.replaceChildren();
-    batchDrafts = [];
-    const batch = candidates.slice(cursor, cursor + batchSize);
-    for (const subject of batch) {
-      setStatus('Preparing ' + (cursor + 1) + ' of ' + candidates.length + ': ' + subject.name + '. Retrieving its KICD document and extracting the missing curriculum…');
-      const draft = {subject: subject};
+    actionButton.textContent = 'Extracting curriculum…';
+    for (const draft of batchDrafts) {
+      if (!draft.needsUrl) continue;
+      draft.needsUrl = false;
+      setStatus('Checking the KICD document and extracting curriculum for ' + draft.subject.name + '…');
       try {
-        const data = await postForm(prepareUrl, {subject_id: String(subject.id)});
+        const data = await postForm(prepareUrl, {
+          subject_id: String(draft.subject.id),
+          document_url: draft.documentUrl
+        });
         draft.preview = data.preview;
         prepared += 1;
         updateSummary();
       } catch (error) {
         draft.error = error.message;
-        runIssues.push(subject.name + ': ' + error.message);
-        markResolved(subject);
+        runIssues.push(draft.subject.name + ': ' + error.message);
+        markResolved(draft.subject);
       }
-      batchDrafts.push(draft);
-      cursor += 1;
-      list.replaceChildren();
-      batchDrafts.forEach(renderDraft);
     }
     setBusy(false);
     renderBatch();
@@ -643,7 +682,7 @@
     list.replaceChildren();
     actionButton.disabled = true;
     actionButton.textContent = 'Loading subjects…';
-    setStatus('Loading active ' + gradeSlug.replaceAll('-', ' ') + ' subjects that need curriculum data…');
+        setStatus('Loading active ' + gradeSlug.replaceAll('-', ' ') + ' subjects that need curriculum data…');
     try {
       const response = await fetch(candidatesUrl, {credentials: 'same-origin'});
       const data = await response.json();
@@ -665,9 +704,9 @@
         finish();
         setStatus('All active subjects in this grade already have strands, sub-strands, and learning outcomes.');
       } else {
-        actionButton.textContent = 'Generate first batch (' + Math.min(batchSize, candidates.length) + ')';
+        actionButton.textContent = 'Add KICD links for first batch (' + Math.min(batchSize, candidates.length) + ')';
         actionButton.disabled = false;
-        setStatus(candidates.length + ' active subject(s) need curriculum data. Drafts are prepared in groups of ' + batchSize + ' and require your approval.');
+        setStatus(candidates.length + ' active subject(s) need curriculum data. Paste a KICD document URL for each subject; extraction is prepared in groups of ' + batchSize + ' for your review.');
       }
     } catch (error) {
       actionButton.disabled = true;
@@ -678,6 +717,7 @@
   actionButton.addEventListener('click', function () {
     if (busy) return;
     if (batchDrafts.length && batchDrafts.some(function (draft) { return draft.preview; })) approveBatch();
+    else if (batchDrafts.some(function (draft) { return draft.needsUrl; })) prepareCurrentBatch();
     else prepareNextBatch();
   });
   skipButton.addEventListener('click', function () {
