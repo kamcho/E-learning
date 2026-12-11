@@ -153,6 +153,7 @@
         <button type="button" class="btn btn-primary" id="open-grade-sync">
           Sync strands &amp; objectives <span style="margin-left:.35rem;opacity:.85;">{{ sync_candidate_count }} subjects</span>
         </button>
+        <a class="btn btn-secondary" href="{% url 'subjects:curriculum_cleanup' %}?grade={{ active_grade.pk }}">Review curriculum cleanup</a>
         <span class="page-subtitle" style="font-size:.82rem;margin:0;">Generate missing curriculum for active {{ active_grade.name }} subjects in reviewable batches.</span>
       </div>
       {% endif %}
@@ -339,7 +340,7 @@
     <header class="sync-dialog-head">
       <div>
         <h2 id="grade-sync-title" style="margin:0;font-size:1.15rem;">Sync {{ active_grade.name }} curriculum</h2>
-        <p id="grade-sync-description" class="page-subtitle" style="margin:.25rem 0 0;font-size:.84rem;">OpenAI drafts missing strands, sub-strands, and learning outcomes. Review each batch before approving it.</p>
+        <p id="grade-sync-description" class="page-subtitle" style="margin:.25rem 0 0;font-size:.84rem;">Soma Smart retrieves each subject’s document from the official KICD curriculum library. OpenAI extracts missing items from that document; review the source and each batch before approving it.</p>
       </div>
       <button type="button" class="sync-close" id="close-grade-sync" aria-label="Close sync dialog">&times;</button>
     </header>
@@ -487,6 +488,26 @@
 
     const counts = draft.preview.counts;
     addText(card, 'p', counts.strands + ' curriculum strand section(s), ' + counts.sub_strands + ' sub-strand(s), and ' + counts.objectives + ' learning outcome(s).', 'page-subtitle');
+    if (draft.preview.source) {
+      const sourceLine = document.createElement('p');
+      sourceLine.className = 'page-subtitle';
+      sourceLine.style.fontSize = '.82rem';
+      sourceLine.appendChild(document.createTextNode('KICD source: '));
+      const documentLink = document.createElement('a');
+      documentLink.href = draft.preview.source.document_url;
+      documentLink.target = '_blank';
+      documentLink.rel = 'noopener';
+      documentLink.textContent = draft.preview.source.title;
+      sourceLine.appendChild(documentLink);
+      sourceLine.appendChild(document.createTextNode(' · '));
+      const indexLink = document.createElement('a');
+      indexLink.href = draft.preview.source.index_url;
+      indexLink.target = '_blank';
+      indexLink.rel = 'noopener';
+      indexLink.textContent = 'Official KICD curriculum library';
+      sourceLine.appendChild(indexLink);
+      card.appendChild(sourceLine);
+    }
     const detail = document.createElement('details');
     detail.className = 'sync-draft-content';
     addText(detail, 'summary', 'Review generated curriculum and outcomes');
@@ -548,7 +569,7 @@
     batchDrafts = [];
     const batch = candidates.slice(cursor, cursor + batchSize);
     for (const subject of batch) {
-      setStatus('Preparing ' + (cursor + 1) + ' of ' + candidates.length + ': ' + subject.name + '. OpenAI is drafting the missing curriculum…');
+      setStatus('Preparing ' + (cursor + 1) + ' of ' + candidates.length + ': ' + subject.name + '. Retrieving its KICD document and extracting the missing curriculum…');
       const draft = {subject: subject};
       try {
         const data = await postForm(prepareUrl, {subject_id: String(subject.id)});

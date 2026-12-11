@@ -7,6 +7,7 @@ urlpatterns = [
     # Grade Levels
     path('grade-levels/', views.grade_level_list, name='grade_level_list'),
     path('grade-levels/<slug:slug>/', views.grade_level_detail, name='grade_level_detail'),
+    path('cleanup/', views.curriculum_cleanup_view, name='curriculum_cleanup'),
 
     # Disciplines
     path('disciplines/', views.discipline_list, name='discipline_list'),

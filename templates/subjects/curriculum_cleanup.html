@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+
+{% block title %}Curriculum Cleanup — Soma Smart{% endblock %}
+
+{% block extra_head %}
+<style>
+  .cleanup-wrap { max-width: 1000px; margin: 2rem auto; padding: 0 1rem; }
+  .cleanup-card { background: var(--clr-surface, #fff); border: 1px solid var(--clr-border, #ddd); border-radius: 14px; padding: 1.25rem; margin: 1rem 0; }
+  .cleanup-form { display: flex; flex-wrap: wrap; align-items: end; gap: 1rem; }
+  .cleanup-form label { display: grid; gap: .35rem; font-weight: 600; }
+  .cleanup-form select, .cleanup-form input { min-height: 2.5rem; padding: .4rem .6rem; }
+  .cleanup-summary { display: flex; flex-wrap: wrap; gap: .65rem; margin: 1rem 0; }
+  .cleanup-count { border: 1px solid var(--clr-border, #ddd); border-radius: 8px; padding: .55rem .8rem; }
+  .cleanup-strand { border-top: 1px solid var(--clr-border, #ddd); padding: 1rem 0; }
+  .cleanup-sub { margin: .75rem 0 .75rem 1rem; padding-left: 1rem; border-left: 2px solid var(--clr-border, #ddd); }
+  .cleanup-muted { color: var(--clr-text-muted, #666); }
+  .cleanup-danger { color: #9b1c1c; }
+  .cleanup-error { background: #fff0f0; color: #8c1717; padding: .75rem; border-radius: 8px; }
+  .cleanup-button { border: 0; border-radius: 8px; padding: .65rem 1rem; cursor: pointer; font-weight: 700; }
+  .cleanup-primary { background: #126b45; color: white; }
+  .cleanup-delete { background: #a51d24; color: white; }
+</style>
+{% endblock %}
+
+{% block content %}
+<main class="cleanup-wrap">
+  <h1>Curriculum cleanup</h1>
+  <p>Select a grade and cutoff time. The preview includes anything that will be removed through cascade deletion.</p>
+
+  <section class="cleanup-card">
+    <form method="post" class="cleanup-form">
+      {% csrf_token %}
+      <label>Grade
+        <select name="grade" required>
+          <option value="">Choose a grade</option>
+          {% for grade in grades %}
+            <option value="{{ grade.pk }}" {% if selected_grade.pk == grade.pk %}selected{% endif %}>{{ grade.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Delete records created after
+        <input type="datetime-local" name="cutoff" value="{{ cutoff_value }}" required>
+      </label>
+      <button class="cleanup-button cleanup-primary" type="submit" name="action" value="preview">Preview</button>
+    </form>
+    <p class="cleanup-muted">Time zone: {{ server_timezone }}. The cutoff is exclusive; records created exactly at this time are kept.</p>
+  </section>
+
+  {% if error %}<p class="cleanup-error">{{ error }}</p>{% endif %}
+
+  {% if preview %}
+    <section class="cleanup-card">
+      <h2>Preview for {{ selected_grade.name }}</h2>
+      <p>Created after {{ cutoff_display }} ({{ server_timezone }})</p>
+      <div class="cleanup-summary">
+        <span class="cleanup-count">{{ preview.strand_count }} strands</span>
+        <span class="cleanup-count">{{ preview.sub_strand_count }} sub-strands</span>
+        <span class="cleanup-count">{{ preview.objective_count }} objectives</span>
+        <span class="cleanup-count">{{ preview.question_count }} questions</span>
+        <span class="cleanup-count">{{ preview.quiz_count }} quizzes</span>
+      </div>
+
+      {% if preview.strands %}
+        {% for row in preview.strands %}
+          <article class="cleanup-strand">
+            <h3>{{ row.strand.subject.name }} — {{ row.strand.name }}{% if row.deleted %} <span class="cleanup-danger">(strand will be deleted)</span>{% endif %}</h3>
+            {% if row.strand_objectives %}
+              <strong>Strand objectives</strong>
+              <ul>{% for objective in row.strand_objectives %}<li>{{ objective.name }}</li>{% endfor %}</ul>
+            {% endif %}
+            {% for subrow in row.doomed_sub_rows %}
+              <div class="cleanup-sub">
+                <h4>{{ subrow.sub_strand.name }}{% if row.deleted %} <span class="cleanup-danger">(will be deleted with strand)</span>{% elif subrow.deleted %} <span class="cleanup-danger">(sub-strand will be deleted)</span>{% endif %}</h4>
+                {% if subrow.objectives %}<strong>Objectives</strong><ul>{% for objective in subrow.objectives %}<li>{{ objective.name }}</li>{% endfor %}</ul>{% endif %}
+                {% if subrow.questions %}
+                  <strong>Questions ({{ subrow.questions|length }})</strong>
+                  <ul>{% for question in subrow.questions %}<li>{{ question.quiz|default:"(question has no text)"|truncatechars:220 }} <span class="cleanup-muted">· {{ question.created_at|date:"Y-m-d H:i" }}</span></li>{% endfor %}</ul>
+                {% else %}<p class="cleanup-muted">No questions under this sub-strand.</p>{% endif %}
+              </div>
+            {% endfor %}
+          </article>
+        {% endfor %}
+      {% else %}
+        <p>No matching strands, sub-strands, or objectives were found.</p>
+      {% endif %}
+
+      {% if preview.quizzes %}
+        <h3>Quizzes deleted through cascade</h3>
+        <ul>{% for quiz in preview.quizzes %}<li>{{ quiz.title }}</li>{% endfor %}</ul>
+      {% endif %}
+
+      {% if preview.has_records %}
+        <form method="post" class="cleanup-card">
+          {% csrf_token %}
+          <input type="hidden" name="grade" value="{{ selected_grade.pk }}">
+          <input type="hidden" name="cutoff" value="{{ cutoff_value }}">
+          <label class="cleanup-danger"><input type="checkbox" name="confirm_delete" value="yes" required> I reviewed this list and want to permanently delete these records.</label>
+          <p class="cleanup-muted">Questions and quizzes attached to deleted strands or sub-strands will also be removed, even if they were created before the cutoff.</p>
+          <button class="cleanup-button cleanup-delete" type="submit" name="action" value="delete">Delete previewed records</button>
+        </form>
+      {% endif %}
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

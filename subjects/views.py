@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, time, timedelta
 from functools import wraps
 
 from django.shortcuts import render, get_object_or_404, redirect
@@ -7,8 +8,9 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django import forms
 from django.db import DataError, IntegrityError, transaction
+from django.utils import timezone
 from django.core.exceptions import PermissionDenied
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET, require_POST
 from django.core.paginator import Paginator
@@ -16,7 +18,7 @@ from django.template.loader import render_to_string
 
 from core.ai.exceptions import AIServiceError
 from core.forms import QuestionCreateForm
-from core.models import Option, Question
+from core.models import Option, Question, Quiz
 
 from .curriculum_import import (
     CurriculumImportError,
@@ -63,8 +65,134 @@ from .curriculum_sync import (
     grade_curriculum_sync_candidates,
     prepare_subject_sync,
 )
+from .kicd_source import get_kicd_curriculum_source
 
 STRANDS_PER_PAGE = 20
+
+
+@login_required(login_url='accounts:signin')
+def curriculum_cleanup_view(request):
+    """Preview and remove curriculum records after a selected cutoff for one grade."""
+    from django.core.exceptions import ValidationError
+
+    if not _is_curriculum_admin(request.user):
+        raise PermissionDenied
+
+    current_tz = timezone.get_current_timezone()
+    now_local = timezone.localtime(timezone.now(), current_tz)
+    default_cutoff = datetime.combine(
+        now_local.date() - timedelta(days=1), time(22, 0), tzinfo=current_tz
+    )
+    grades = GradeLevel.objects.order_by('name')
+    grade_id = request.POST.get('grade') or request.GET.get('grade', '')
+    cutoff_text = request.POST.get('cutoff') or request.GET.get('cutoff', '')
+    action = request.POST.get('action', '')
+    error = ''
+    try:
+        selected_grade = GradeLevel.objects.filter(pk=grade_id).first() if grade_id else None
+    except (ValueError, TypeError):
+        selected_grade = None
+        error = 'Choose a valid grade.'
+    cutoff = default_cutoff
+
+    if cutoff_text:
+        try:
+            cutoff_naive = datetime.strptime(cutoff_text, '%Y-%m-%dT%H:%M')
+            cutoff = timezone.make_aware(cutoff_naive, current_tz)
+        except (ValueError, ValidationError):
+            error = 'Enter a valid cutoff date and time.'
+
+    preview = None
+    if selected_grade and not error and (action in ('preview', 'delete')):
+        strand_ids = list(Strand.objects.filter(
+            subject__grade_level=selected_grade, created_at__gt=cutoff,
+        ).values_list('pk', flat=True))
+        sub_strand_ids = list(SubStrand.objects.filter(
+            strand__subject__grade_level=selected_grade,
+        ).filter(
+            Q(created_at__gt=cutoff) | Q(strand_id__in=strand_ids)
+        ).values_list('pk', flat=True))
+        strand_obj_ids = list(StrandObjective.objects.filter(
+            strand__subject__grade_level=selected_grade,
+        ).filter(
+            Q(created_at__gt=cutoff) | Q(strand_id__in=strand_ids)
+        ).values_list('pk', flat=True))
+        substrand_obj_ids = list(SubStrandObjective.objects.filter(
+            sub_strand__strand__subject__grade_level=selected_grade,
+        ).filter(
+            Q(created_at__gt=cutoff) | Q(sub_strand_id__in=sub_strand_ids)
+        ).values_list('pk', flat=True))
+        objective_sub_ids = list(SubStrandObjective.objects.filter(
+            pk__in=substrand_obj_ids,
+        ).values_list('sub_strand_id', flat=True))
+        impacted_sub_ids = set(sub_strand_ids) | set(objective_sub_ids)
+        questions = list(Question.objects.filter(sub_strand_id__in=sub_strand_ids)
+                         .select_related('sub_strand', 'sub_strand__strand', 'sub_strand__strand__subject')
+                         .order_by('sub_strand__strand__subject__name', 'sub_strand__strand__name', 'sub_strand__name', 'created_at'))
+        quizzes = list(Quiz.objects.filter(
+            Q(strand_id__in=strand_ids) | Q(sub_strand_id__in=sub_strand_ids)
+        ).order_by('title'))
+
+        strand_rows = []
+        for strand in Strand.objects.filter(
+            Q(pk__in=strand_ids) |
+            Q(pk__in=strand_obj_ids) |
+            Q(sub_strands__pk__in=impacted_sub_ids),
+            subject__grade_level=selected_grade,
+        ).select_related('subject').distinct().order_by('subject__name', 'name'):
+            strand_deleted = strand.pk in strand_ids
+            sub_rows = []
+            for sub in SubStrand.objects.filter(strand=strand, pk__in=impacted_sub_ids).order_by('name'):
+                sub_rows.append({
+                    'sub_strand': sub,
+                    'deleted': sub.pk in sub_strand_ids,
+                    'objectives': list(SubStrandObjective.objects.filter(pk__in=substrand_obj_ids, sub_strand=sub).order_by('name')),
+                    'questions': [question for question in questions if question.sub_strand_id == sub.pk],
+                })
+            strand_rows.append({
+                'strand': strand,
+                'deleted': strand_deleted,
+                'strand_objectives': list(StrandObjective.objects.filter(pk__in=strand_obj_ids, strand=strand).order_by('name')),
+                'doomed_sub_rows': sub_rows,
+            })
+
+        preview = {
+            'strands': strand_rows,
+            'strand_count': len(strand_ids),
+            'sub_strand_count': len(sub_strand_ids),
+            'objective_count': len(strand_obj_ids) + len(substrand_obj_ids),
+            'strand_objective_count': len(strand_obj_ids),
+            'sub_strand_objective_count': len(substrand_obj_ids),
+            'question_count': len(questions),
+            'quiz_count': len(quizzes),
+            'quizzes': quizzes,
+            'has_records': bool(strand_ids or sub_strand_ids or strand_obj_ids or substrand_obj_ids),
+        }
+
+        if action == 'delete':
+            if request.POST.get('confirm_delete') != 'yes':
+                error = 'Tick the confirmation box before deleting.'
+            elif not preview['has_records']:
+                error = 'There are no matching curriculum records to delete.'
+            else:
+                with transaction.atomic():
+                    SubStrandObjective.objects.filter(pk__in=substrand_obj_ids).delete()
+                    StrandObjective.objects.filter(pk__in=strand_obj_ids).delete()
+                    SubStrand.objects.filter(pk__in=sub_strand_ids).delete()
+                    Strand.objects.filter(pk__in=strand_ids).delete()
+                messages.success(request, 'The previewed curriculum records were deleted.')
+                return redirect('subjects:curriculum_cleanup')
+
+    cutoff_value = timezone.localtime(cutoff, current_tz).strftime('%Y-%m-%dT%H:%M')
+    return render(request, 'subjects/curriculum_cleanup.html', {
+        'grades': grades,
+        'selected_grade': selected_grade,
+        'cutoff_value': cutoff_value,
+        'cutoff_display': timezone.localtime(cutoff, current_tz),
+        'server_timezone': str(current_tz),
+        'preview': preview,
+        'error': error,
+    })
 
 
 def _subject_strands_queryset(subject):
@@ -430,11 +558,13 @@ def subject_detail(request, slug):
     curriculum_preview = None
     curriculum_preview_token = ''
     curriculum_preview_source = ''
+    curriculum_source = None
     curriculum_import_warnings = []
     objectives_text = ''
     objectives_preview = None
     objectives_preview_token = ''
     objectives_preview_source = ''
+    objectives_source = None
     objectives_import_warnings = []
 
     subject_edit_form = SubjectForm(instance=subject)
@@ -508,9 +638,14 @@ def subject_detail(request, slug):
     elif request.method == 'POST' and action == 'generate_curriculum':
         form = StrandForm(initial={'subject': subject})
         try:
-            curriculum_preview, curriculum_import_warnings = generate_curriculum_for_subject(subject)
+            source = get_kicd_curriculum_source(subject)
+            curriculum_preview, curriculum_import_warnings = generate_curriculum_for_subject(
+                subject,
+                source=source,
+            )
             curriculum_preview_token = sign_curriculum_preview(curriculum_preview)
             curriculum_preview_source = 'generated'
+            curriculum_source = source.metadata()
             for warning in curriculum_import_warnings:
                 messages.warning(request, warning)
         except (AIServiceError, CurriculumImportError) as exc:
@@ -550,12 +685,17 @@ def subject_detail(request, slug):
     elif request.method == 'POST' and action == 'generate_objectives':
         form = StrandForm(initial={'subject': subject})
         try:
-            objectives_preview, objectives_import_warnings = generate_subject_objectives(subject)
+            source = get_kicd_curriculum_source(subject)
+            objectives_preview, objectives_import_warnings = generate_subject_objectives(
+                subject,
+                source=source,
+            )
             objectives_preview_token = sign_subject_objectives_preview(objectives_preview)
             objectives_preview_source = 'generated'
+            objectives_source = source.metadata()
             for warning in objectives_import_warnings:
                 messages.warning(request, warning)
-        except (AIServiceError, ObjectivesImportError) as exc:
+        except (AIServiceError, ObjectivesImportError, CurriculumImportError) as exc:
             messages.error(request, str(exc))
     elif request.method == 'POST' and action == 'import_objectives':
         form = StrandForm(initial={'subject': subject})
@@ -609,11 +749,13 @@ def subject_detail(request, slug):
         'curriculum_preview': curriculum_preview,
         'curriculum_preview_token': curriculum_preview_token,
         'curriculum_preview_source': curriculum_preview_source,
+        'curriculum_source': curriculum_source,
         'curriculum_import_warnings': curriculum_import_warnings,
         'objectives_text': objectives_text,
         'objectives_preview': objectives_preview,
         'objectives_preview_token': objectives_preview_token,
         'objectives_preview_source': objectives_preview_source,
+        'objectives_source': objectives_source,
         'objectives_import_warnings': objectives_import_warnings,
         'objectives_import_scope': 'subject',
         'subject_detail_post_url': detail_post_url,
