@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from io import BytesIO
 import json
 import re
-from urllib.parse import parse_qs, urlparse
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, urljoin, urlparse
 
 from django.utils import timezone
 import requests
@@ -20,6 +21,7 @@ KICD_INDEX_URLS = {
     'junior-school': 'https://kicd.ac.ke/cbc-materials/curriculum-designs/junior-school-designs/',
     'senior-school': 'https://kicd.ac.ke/cbc-materials/curriculum-designs/senior-school-designs/',
 }
+MAX_INDEX_BYTES = 5 * 1024 * 1024
 MAX_PDF_BYTES = 35 * 1024 * 1024
 MAX_SOURCE_TEXT_CHARS = 180_000
 REQUEST_HEADERS = {
@@ -48,6 +50,20 @@ class KICDCurriculumSource:
             'retrieved_at': self.retrieved_at,
             'publisher': 'Kenya Institute of Curriculum Development (KICD)',
         }
+
+
+class _HrefParser(HTMLParser):
+    """Collect links from the official KICD library page, regardless of link text."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == 'a':
+            href = dict(attrs).get('href')
+            if href:
+                self.hrefs.append(href)
 
 
 def _normalized(value):
@@ -267,6 +283,7 @@ def _find_official_document(subject, index_url):
     doc_is_cited = document_url in cited_urls or bool(
         _drive_file_id(document_url) and _drive_file_id(document_url) in cited_doc_ids
     )
+    doc_is_officially_linked = _official_page_links_document(index_url, document_url)
     evidence_is_cited = _canonical_url(evidence_url) in canonical_cited_urls
     official_evidence = (
         evidence.scheme == 'https'
@@ -277,8 +294,8 @@ def _find_official_document(subject, index_url):
         verification_failures.append('document title missing')
     if not valid_doc_host:
         verification_failures.append('PDF is not hosted on an approved KICD/Drive domain')
-    if not doc_is_cited:
-        verification_failures.append('PDF URL is not present in OpenAI search citations')
+    if not doc_is_cited and not doc_is_officially_linked:
+        verification_failures.append('PDF URL is neither cited nor linked from the official KICD page')
     if not official_evidence:
         verification_failures.append('KICD evidence URL is not on the official domain')
     elif not evidence_is_cited:
@@ -294,6 +311,25 @@ def _find_official_document(subject, index_url):
 def _canonical_url(value):
     parsed = urlparse(value)
     return (parsed.scheme.casefold(), (parsed.hostname or '').casefold(), parsed.path.rstrip('/') or '/')
+
+
+def _official_page_links_document(index_url, document_url):
+    """Confirm the official KICD page itself links to the search-selected PDF."""
+    index_bytes, _ = _get_limited_response(
+        index_url,
+        max_bytes=MAX_INDEX_BYTES,
+        allowed_hosts={'kicd.ac.ke', 'www.kicd.ac.ke'},
+    )
+    parser = _HrefParser()
+    parser.feed(index_bytes.decode('utf-8', errors='replace'))
+    document_id = _drive_file_id(document_url)
+    for href in parser.hrefs:
+        link = urljoin(index_url, href)
+        if _canonical_url(link) == _canonical_url(document_url):
+            return True
+        if document_id and _drive_file_id(link) == document_id:
+            return True
+    return False
 
 
 def _validate_pdf_identity(pdf_content, subject):
