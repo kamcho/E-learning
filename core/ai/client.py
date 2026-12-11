@@ -191,18 +191,36 @@ class OpenAIClient:
             raise AITaskError('OpenAI web search returned an empty response.')
 
         sources = []
+
+        def field(value, name, default=None):
+            if isinstance(value, dict):
+                return value.get(name, default)
+            return getattr(value, name, default)
+
+        def add_source(value):
+            url = field(value, 'url')
+            if not url:
+                return
+            candidate = {
+                'url': url,
+                'title': field(value, 'title', '') or '',
+            }
+            if candidate not in sources:
+                sources.append(candidate)
+
         for item in getattr(response, 'output', []) or []:
-            if getattr(item, 'type', '') != 'web_search_call':
-                continue
-            action = getattr(item, 'action', None)
-            action_sources = getattr(action, 'sources', None) or []
-            for source in action_sources:
-                url = getattr(source, 'url', None)
-                if url:
-                    sources.append({
-                        'url': url,
-                        'title': getattr(source, 'title', '') or '',
-                    })
+            if field(item, 'type', '') == 'web_search_call':
+                action = field(item, 'action')
+                action_sources = field(action, 'sources') or []
+                if not action_sources:
+                    action_sources = field(field(action, 'search'), 'sources') or []
+                for source in action_sources:
+                    add_source(source)
+            elif field(item, 'type', '') == 'message':
+                for content_part in field(item, 'content', []) or []:
+                    for annotation in field(content_part, 'annotations', []) or []:
+                        citation = field(annotation, 'url_citation') or annotation
+                        add_source(citation)
         return content, sources
 
     @staticmethod

@@ -272,9 +272,21 @@ def _find_official_document(subject, index_url):
         evidence.scheme == 'https'
         and evidence.hostname in {'kicd.ac.ke', 'www.kicd.ac.ke'}
     )
-    if not title or not valid_doc_host or not doc_is_cited or not evidence_is_cited or not official_evidence:
+    verification_failures = []
+    if not title:
+        verification_failures.append('document title missing')
+    if not valid_doc_host:
+        verification_failures.append('PDF is not hosted on an approved KICD/Drive domain')
+    if not doc_is_cited:
+        verification_failures.append('PDF URL is not present in OpenAI search citations')
+    if not official_evidence:
+        verification_failures.append('KICD evidence URL is not on the official domain')
+    elif not evidence_is_cited:
+        verification_failures.append('KICD evidence page is not present in OpenAI search citations')
+    if verification_failures:
         raise KICDSourceError(
-            f'OpenAI web search could not verify an official KICD PDF for {grade_name} {subject.name}.'
+            f'OpenAI web search could not verify an official KICD PDF for {grade_name} {subject.name} '
+            f'({"; ".join(verification_failures)}).'
         )
     return title, document_url
 
