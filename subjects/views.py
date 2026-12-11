@@ -443,7 +443,7 @@ def subject_list(request):
             if active_grade:
                 subjects = subjects.filter(grade_level=active_grade)
 
-    subjects = list(subjects.order_by('grade_level__name', 'name'))
+    subjects = list(subjects.order_by('-is_active', 'grade_level__name', 'name'))
     curriculum_progress = build_curriculum_progress_by_subject([s.pk for s in subjects])
     subject_entries = [
         {
