@@ -154,7 +154,6 @@ class OpenAIClient:
         *,
         system_prompt: str,
         user_prompt: str,
-        allowed_domains: list[str],
         max_output_tokens: int = 1200,
     ) -> tuple[str, list[dict]]:
         """Run a required OpenAI Responses API web search and return text plus cited sources."""
@@ -179,7 +178,6 @@ class OpenAIClient:
                 tools=[{
                     'type': 'web_search',
                     'search_context_size': 'high',
-                    'filters': {'allowed_domains': allowed_domains},
                 }],
                 tool_choice='required',
                 include=['web_search_call.action.sources'],

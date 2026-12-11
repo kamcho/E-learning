@@ -229,12 +229,11 @@ def _find_official_document(subject, index_url):
         response_text, cited_sources = OpenAIClient(max_tokens=1200).web_search(
             system_prompt=(
                 'You are a source locator. You must use web search for every request. '
-                'Use only the Kenya Institute of Curriculum Development (KICD) official library as evidence. '
+                'Search the web, but use only the Kenya Institute of Curriculum Development (KICD) official library as evidence. '
                 'A file hosted on Google Drive is acceptable only when the official KICD page links to it. '
                 'Never guess a URL. Return only the requested JSON object.'
             ),
             user_prompt=prompt,
-            allowed_domains=['kicd.ac.ke', 'drive.google.com', 'docs.google.com'],
             max_output_tokens=1200,
         )
     except AIServiceError as exc:
