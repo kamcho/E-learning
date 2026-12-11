@@ -108,6 +108,9 @@
       <p class="page-subtitle">All curriculum strands under this subject. Click a strand to view its sub-strands; additional strands load as you scroll.</p>
       <div class="curriculum-stat-row">
         <div class="curriculum-stat"><strong>{{ strand_count }}</strong> Strand{{ strand_count|pluralize }}</div>
+        <div class="curriculum-stat"><strong>{{ sub_strand_count }}</strong> Sub-strand{{ sub_strand_count|pluralize }}</div>
+        <div class="curriculum-stat"><strong>{{ objective_count }}</strong> Objective{{ objective_count|pluralize }}</div>
+        <div class="curriculum-stat"><strong>{{ question_count }}</strong> Question{{ question_count|pluralize }}</div>
       </div>
       <div style="display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-md);">
         {% if request.user.is_authenticated %}

@@ -202,6 +202,19 @@ def _subject_strands_queryset(subject):
     ).order_by('order', 'name')
 
 
+def _subject_curriculum_stats(subject):
+    """Aggregate strand, sub-strand, objective, and question counts for one subject."""
+    return {
+        'strand_count': Strand.objects.filter(subject=subject).count(),
+        'sub_strand_count': SubStrand.objects.filter(strand__subject=subject).count(),
+        'objective_count': (
+            StrandObjective.objects.filter(strand__subject=subject).count()
+            + SubStrandObjective.objects.filter(sub_strand__strand__subject=subject).count()
+        ),
+        'question_count': Question.objects.filter(sub_strand__strand__subject=subject).count(),
+    }
+
+
 def _is_curriculum_admin(user):
     return user.is_authenticated and (user.is_admin_role or user.is_staff)
 
@@ -736,11 +749,15 @@ def subject_detail(request, slug):
     form.fields['subject'].widget = forms.HiddenInput()
 
     detail_post_url = reverse('subjects:subject_detail', kwargs={'slug': subject.slug})
+    curriculum_stats = _subject_curriculum_stats(subject)
 
     return render(request, 'subjects/subject_detail.html', {
         'subject': subject,
         'strands': strands,
-        'strand_count': strand_paginator.count,
+        'strand_count': curriculum_stats['strand_count'],
+        'sub_strand_count': curriculum_stats['sub_strand_count'],
+        'objective_count': curriculum_stats['objective_count'],
+        'question_count': curriculum_stats['question_count'],
         'strands_has_more': strands_page.has_next(),
         'strands_next_page': strands_page.next_page_number() if strands_page.has_next() else None,
         'form': form,
