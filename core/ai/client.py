@@ -149,6 +149,64 @@ class OpenAIClient:
 
         raise AITaskError(self._friendly_error(last_exc or Exception('Unknown AI error')))
 
+    def web_search(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        allowed_domains: list[str],
+        max_output_tokens: int = 1200,
+    ) -> tuple[str, list[dict]]:
+        """Run a required OpenAI Responses API web search and return text plus cited sources."""
+        if not self.is_configured():
+            raise AIConfigurationError(
+                'OpenAI is not configured. Set the OPENAI_API_KEY environment variable.'
+            )
+
+        try:
+            from openai import OpenAI
+        except ImportError as exc:
+            raise AIConfigurationError(
+                'The openai package is not installed. Run: pip install openai'
+            ) from exc
+
+        try:
+            client = OpenAI(api_key=self.api_key, timeout=self.timeout)
+            response = client.responses.create(
+                model=self.model,
+                instructions=system_prompt,
+                input=user_prompt,
+                tools=[{
+                    'type': 'web_search',
+                    'search_context_size': 'high',
+                    'filters': {'allowed_domains': allowed_domains},
+                }],
+                tool_choice='required',
+                include=['web_search_call.action.sources'],
+                max_output_tokens=max_output_tokens,
+            )
+        except Exception as exc:
+            raise AITaskError(self._friendly_error(exc)) from exc
+
+        content = (getattr(response, 'output_text', '') or '').strip()
+        if not content:
+            raise AITaskError('OpenAI web search returned an empty response.')
+
+        sources = []
+        for item in getattr(response, 'output', []) or []:
+            if getattr(item, 'type', '') != 'web_search_call':
+                continue
+            action = getattr(item, 'action', None)
+            action_sources = getattr(action, 'sources', None) or []
+            for source in action_sources:
+                url = getattr(source, 'url', None)
+                if url:
+                    sources.append({
+                        'url': url,
+                        'title': getattr(source, 'title', '') or '',
+                    })
+        return content, sources
+
     @staticmethod
     def _friendly_error(exc: Exception) -> str:
         message = str(exc or '').strip()

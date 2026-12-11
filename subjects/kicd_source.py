@@ -1,15 +1,16 @@
 """Resolve and extract official KICD curriculum documents for a grade/subject."""
 
 from dataclasses import dataclass
-from html.parser import HTMLParser
 from io import BytesIO
+import json
 import re
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, urlparse
 
-from django.core.cache import cache
 from django.utils import timezone
 import requests
 
+from core.ai.client import OpenAIClient
+from core.ai.exceptions import AIServiceError
 from .curriculum_import import CurriculumImportError
 
 KICD_INDEX_URLS = {
@@ -19,10 +20,8 @@ KICD_INDEX_URLS = {
     'junior-school': 'https://kicd.ac.ke/cbc-materials/curriculum-designs/junior-school-designs/',
     'senior-school': 'https://kicd.ac.ke/cbc-materials/curriculum-designs/senior-school-designs/',
 }
-MAX_INDEX_BYTES = 5 * 1024 * 1024
 MAX_PDF_BYTES = 35 * 1024 * 1024
 MAX_SOURCE_TEXT_CHARS = 180_000
-SOURCE_CACHE_SECONDS = 60 * 60 * 24
 REQUEST_HEADERS = {
     'User-Agent': 'SomaSmartCurriculumSync/1.0 (+https://somasmartassments.com)',
     'Accept': 'text/html,application/pdf,application/octet-stream;q=0.9,*/*;q=0.5',
@@ -49,31 +48,6 @@ class KICDCurriculumSource:
             'retrieved_at': self.retrieved_at,
             'publisher': 'Kenya Institute of Curriculum Development (KICD)',
         }
-
-
-class _AnchorParser(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.anchors = []
-        self._current = None
-
-    def handle_starttag(self, tag, attrs):
-        if tag.lower() != 'a':
-            return
-        attrs = dict(attrs)
-        href = attrs.get('href')
-        if href:
-            self._current = {'href': href, 'text': []}
-
-    def handle_data(self, data):
-        if self._current is not None:
-            self._current['text'].append(data)
-
-    def handle_endtag(self, tag):
-        if tag.lower() == 'a' and self._current is not None:
-            self._current['text'] = ' '.join(' '.join(self._current['text']).split())
-            self.anchors.append(self._current)
-            self._current = None
 
 
 def _normalized(value):
@@ -121,68 +95,6 @@ def _subject_aliases(subject):
             'Islamic Religious Education',
         ])
     return list(dict.fromkeys(alias for alias in aliases if alias))
-
-
-def _grade_matches_label(grade_name, label):
-    normalized_grade = (grade_name or '').casefold()
-    normalized_label = (label or '').casefold()
-    grade_match = re.search(r'grade\s*(\d+)', normalized_grade)
-    if grade_match:
-        grade_number = int(grade_match.group(1))
-        if grade_number <= 3:
-            return bool(re.search(r'grade\s*1\s*(?:-|–|to)\s*3', normalized_label))
-        return bool(re.search(rf'grade\s*{grade_number}\b', normalized_label))
-    if normalized_grade in {'pp1', 'pre-primary 1', 'pre primary 1'}:
-        return bool(re.search(r'(?:pp\s*1|pre[ -]?primary\s*1)', normalized_label))
-    if normalized_grade in {'pp2', 'pre-primary 2', 'pre primary 2'}:
-        return bool(re.search(r'(?:pp\s*2|pre[ -]?primary\s*2)', normalized_label))
-    if normalized_grade == 'play group':
-        return 'pre-primary' in normalized_label or 'pp1' in normalized_label
-    return False
-
-
-def _resolve_document_link(subject, index_html, index_url):
-    parser = _AnchorParser()
-    parser.feed(index_html)
-    grade_name = subject.grade_level.name
-    aliases = [_normalized(alias) for alias in _subject_aliases(subject)]
-    matches = []
-    for anchor in parser.anchors:
-        title = anchor['text']
-        normalized_title = _normalized(title)
-        if not title or not _grade_matches_label(grade_name, title):
-            continue
-        if not any(alias and alias in normalized_title for alias in aliases):
-            # Pre-primary libraries can publish one combined design per level.
-            if _grade_source_category(grade_name) != 'pre-primary' or not re.search(
-                r'curriculum\s+designs?', title, re.IGNORECASE,
-            ):
-                continue
-        link = urljoin(index_url, anchor['href'])
-        parsed = urlparse(link)
-        if parsed.scheme != 'https' or parsed.hostname not in {
-            'kicd.ac.ke', 'www.kicd.ac.ke', 'drive.google.com', 'docs.google.com',
-        }:
-            continue
-        score = max((len(alias) for alias in aliases if alias and alias in normalized_title), default=0)
-        matches.append((score, title, link))
-
-    unique = {}
-    for score, title, link in matches:
-        unique[link] = max(unique.get(link, (0, title)), (score, title), key=lambda item: item[0])
-    if not unique:
-        raise KICDSourceError(
-            f'KICD has no clearly matching curriculum document for {grade_name} {subject.name}. '
-            'No AI draft was created.'
-        )
-    highest = max(value[0] for value in unique.values())
-    best = [(title, link) for score, title, link in unique.values() if score == highest]
-    if len(best) != 1:
-        raise KICDSourceError(
-            f'More than one KICD document matches {grade_name} {subject.name}. '
-            'The source is ambiguous, so no AI draft was created.'
-        )
-    return best[0]
 
 
 def _get_limited_response(url, *, max_bytes, allowed_hosts):
@@ -298,24 +210,111 @@ def _extract_curriculum_text(pdf_content):
     return extracted
 
 
+def _find_official_document(subject, index_url):
+    """Use OpenAI web search on every sync to locate the exact official KICD PDF."""
+    grade_name = subject.grade_level.name
+    aliases = ', '.join(_subject_aliases(subject))
+    prompt = (
+        'Find the official KICD curriculum design PDF for this exact Kenyan CBC learning area. '
+        'Search the official KICD curriculum library page, open the matching grade section, and follow its own PDF link. '
+        'Do not use teachers blogs, exam sites, publishers, or other third-party copies. '
+        'Return only JSON with keys title, document_url, and evidence_url. '
+        'document_url must be the exact official PDF/Drive URL linked by KICD. '
+        'evidence_url must be the official KICD library page that lists or links to that PDF. '
+        'If you cannot verify both URLs from search results, return empty strings for both URLs.\n'
+        f'Grade: {grade_name}\nSubject: {subject.name}\nSubject name aliases: {aliases}\n'
+        f'Expected official KICD library page: {index_url}'
+    )
+    try:
+        response_text, cited_sources = OpenAIClient(max_tokens=1200).web_search(
+            system_prompt=(
+                'You are a source locator. You must use web search for every request. '
+                'Use only the Kenya Institute of Curriculum Development (KICD) official library as evidence. '
+                'A file hosted on Google Drive is acceptable only when the official KICD page links to it. '
+                'Never guess a URL. Return only the requested JSON object.'
+            ),
+            user_prompt=prompt,
+            allowed_domains=['kicd.ac.ke', 'drive.google.com', 'docs.google.com'],
+            max_output_tokens=1200,
+        )
+    except AIServiceError as exc:
+        raise KICDSourceError(
+            f'OpenAI web search could not find the official KICD source for {grade_name} {subject.name}: {exc}'
+        ) from exc
+
+    try:
+        json_text = response_text.strip()
+        if json_text.startswith('```'):
+            json_text = re.sub(r'^```(?:json)?\s*|\s*```$', '', json_text, flags=re.IGNORECASE)
+        result = json.loads(json_text)
+    except json.JSONDecodeError as exc:
+        raise KICDSourceError('OpenAI web search returned an invalid KICD source result.') from exc
+    if not isinstance(result, dict):
+        raise KICDSourceError('OpenAI web search returned an invalid KICD source result.')
+
+    title = str(result.get('title') or '').strip()
+    document_url = str(result.get('document_url') or '').strip()
+    evidence_url = str(result.get('evidence_url') or '').strip()
+    doc = urlparse(document_url)
+    evidence = urlparse(evidence_url)
+    valid_doc_host = doc.scheme == 'https' and doc.hostname in {
+        'kicd.ac.ke', 'www.kicd.ac.ke', 'drive.google.com', 'docs.google.com',
+    }
+    cited_urls = {item['url'] for item in cited_sources}
+    canonical_cited_urls = {_canonical_url(url) for url in cited_urls}
+    cited_doc_ids = {
+        _drive_file_id(url) for url in cited_urls if _drive_file_id(url)
+    }
+    doc_is_cited = document_url in cited_urls or bool(
+        _drive_file_id(document_url) and _drive_file_id(document_url) in cited_doc_ids
+    )
+    evidence_is_cited = _canonical_url(evidence_url) in canonical_cited_urls
+    official_evidence = (
+        evidence.scheme == 'https'
+        and evidence.hostname in {'kicd.ac.ke', 'www.kicd.ac.ke'}
+    )
+    if not title or not valid_doc_host or not doc_is_cited or not evidence_is_cited or not official_evidence:
+        raise KICDSourceError(
+            f'OpenAI web search could not verify an official KICD PDF for {grade_name} {subject.name}.'
+        )
+    return title, document_url
+
+
+def _canonical_url(value):
+    parsed = urlparse(value)
+    return (parsed.scheme.casefold(), (parsed.hostname or '').casefold(), parsed.path.rstrip('/') or '/')
+
+
+def _validate_pdf_identity(pdf_content, subject):
+    """Reject a linked PDF unless its text identifies the requested grade and subject."""
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(BytesIO(pdf_content), strict=False)
+        text = ' '.join((page.extract_text() or '') for page in reader.pages[:6])
+    except Exception as exc:
+        raise KICDSourceError('Could not verify the grade and subject in the KICD PDF.') from exc
+
+    grade_match = re.search(r'grade\s*(\d+)', subject.grade_level.name, re.IGNORECASE)
+    if not grade_match:
+        # Early-years designs may not use numeric grade labels on their cover.
+        return
+    normalized_text = _normalized(text)
+    grade_key = f'grade{grade_match.group(1)}'
+    subject_keys = [_normalized(alias) for alias in _subject_aliases(subject)]
+    if grade_key not in normalized_text or not any(key and key in normalized_text for key in subject_keys):
+        raise KICDSourceError(
+            f'The linked PDF does not identify the requested {subject.grade_level.name} {subject.name} curriculum.'
+        )
+
+
 def get_kicd_curriculum_source(subject):
-    """Fetch text only from the grade/subject document linked by the official KICD library."""
+    """Always use OpenAI web search to find, verify, and extract the official KICD design."""
     grade_name = subject.grade_level.name
     category = _grade_source_category(grade_name)
     index_url = KICD_INDEX_URLS[category]
-    cache_key = f'kicd-curriculum-v1:{subject.grade_level.slug}:{subject.slug}'
-    cached = cache.get(cache_key)
-    if cached:
-        return cached
-
-    index_content, _ = _get_limited_response(
-        index_url,
-        max_bytes=MAX_INDEX_BYTES,
-        allowed_hosts={'kicd.ac.ke', 'www.kicd.ac.ke'},
-    )
-    index_html = index_content.decode('utf-8', errors='replace')
-    title, document_url = _resolve_document_link(subject, index_html, index_url)
+    title, document_url = _find_official_document(subject, index_url)
     pdf_content, _final_document_url = _download_pdf(document_url)
+    _validate_pdf_identity(pdf_content, subject)
     source = KICDCurriculumSource(
         title=title,
         index_url=index_url,
@@ -323,5 +322,4 @@ def get_kicd_curriculum_source(subject):
         text=_extract_curriculum_text(pdf_content),
         retrieved_at=timezone.now().isoformat(),
     )
-    cache.set(cache_key, source, timeout=SOURCE_CACHE_SECONDS)
     return source
