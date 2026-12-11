@@ -25,6 +25,7 @@ from .curriculum_import import (
     create_curriculum,
     generate_curriculum_for_subject,
     load_curriculum_preview,
+    parse_curriculum_paste,
     parse_curriculum_text,
     sign_curriculum_preview,
 )
@@ -626,7 +627,7 @@ def subject_detail(request, slug):
         curriculum_text = request.POST.get('curriculum_text', '')
         form = StrandForm(initial={'subject': subject})
         try:
-            curriculum_preview, curriculum_import_warnings = parse_curriculum_text(
+            curriculum_preview, curriculum_import_warnings = parse_curriculum_paste(
                 curriculum_text,
                 subject,
             )
@@ -809,7 +810,7 @@ def prepare_grade_curriculum_sync_subject_view(request, grade_slug):
     try:
         preview = prepare_subject_sync(
             subject,
-            request.POST.get('document_url', '').strip(),
+            request.POST.get('curriculum_text', ''),
         )
     except (AIServiceError, CurriculumImportError, ObjectivesImportError, CurriculumSyncError) as exc:
         return JsonResponse({'error': str(exc)}, status=400)

@@ -1,35 +1,24 @@
 <div class="card" style="margin-bottom: var(--space-md);">
-  <h2 class="card-title">✨ Import objectives with AI</h2>
+  <h2 class="card-title">✨ Import learning outcomes</h2>
   <p class="page-subtitle" style="margin-bottom: var(--space-sm); font-size: 0.88rem;">
-    Retrieve the official KICD curriculum design for {{ subject.grade_level.name }} {{ subject.name }} and use OpenAI to extract its learning outcomes. Review the source and draft, then approve them before anything is saved.
+    Paste outcomes from your KICD document. OpenAI matches them to existing sub-strands; review before approving.
   </p>
-  <form method="post" style="margin-bottom: var(--space-md);">
+  <form method="post" novalidate>
     {% csrf_token %}
-    <input type="hidden" name="action" value="generate_objectives">
-    <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">
-      Extract {{ subject.name }} outcomes from KICD
+    <input type="hidden" name="action" value="parse_objectives">
+    <label class="form-label" for="objectives-text">Outcomes text</label>
+    <textarea
+      class="curriculum-paste"
+      id="objectives-text"
+      name="objectives_text"
+      maxlength="40000"
+      required
+      placeholder="Paste sub-strand sections and numbered learning outcomes from KICD…"
+    >{{ objectives_text }}</textarea>
+    <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center; margin-top: var(--space-sm);">
+      Organize and preview outcomes
     </button>
   </form>
-
-  <details style="margin-bottom: var(--space-sm);">
-    <summary style="cursor: pointer; font-size: 0.88rem; font-weight: 600;">Or paste source outcomes</summary>
-    <p class="page-subtitle" style="margin: var(--space-sm) 0; font-size: 0.84rem;">OpenAI will organize the pasted KICD outcomes and match them to this subject’s existing sub-strands.</p>
-    <form method="post" novalidate>
-      {% csrf_token %}
-      <input type="hidden" name="action" value="parse_objectives">
-      <label class="form-label" for="objectives-text">Objectives text</label>
-      <textarea
-        class="curriculum-paste"
-        id="objectives-text"
-        name="objectives_text"
-        maxlength="40000"
-        required
-      >{{ objectives_text }}</textarea>
-      <button type="submit" class="btn btn-secondary" style="width: 100%; justify-content: center; margin-top: var(--space-sm);">
-        Organize pasted outcomes with OpenAI
-      </button>
-    </form>
-  </details>
 
   {% if objectives_preview %}
   <div style="margin-top: var(--space-md);">

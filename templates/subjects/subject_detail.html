@@ -164,31 +164,23 @@
 
   <div>
     <div class="card" style="margin-bottom: var(--space-md);">
-      <h2 class="card-title">✨ Import curriculum with AI</h2>
-      <p class="page-subtitle" style="margin-bottom: var(--space-sm);">
-        Retrieve the official KICD curriculum design for {{ subject.grade_level.name }} {{ subject.name }} and use OpenAI to extract its strands and sub-strands. Review the source and draft, then approve the import. Nothing is saved until you approve it.
+      <h2 class="card-title">✨ Import strands &amp; sub-strands</h2>
+      <p class="page-subtitle" style="margin-bottom: var(--space-sm); font-size: 0.88rem;">
+        Paste strands and sub-strands from your KICD table. Use strand title lines and sub-strands with <code>- </code> or <code>1.1 </code> prefixes. Review the preview, then approve — nothing is saved until you do.
       </p>
-      <form method="post" style="margin-bottom: var(--space-md);">
-        {% csrf_token %}
-        <input type="hidden" name="action" value="generate_curriculum">
-        <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">
-          Extract {{ subject.name }} curriculum from KICD
-        </button>
-      </form>
-      <p class="page-subtitle" style="margin-bottom: var(--space-sm);">Or paste curriculum source text to have OpenAI organize it:</p>
       <form method="post" novalidate>
         {% csrf_token %}
         <input type="hidden" name="action" value="parse_curriculum">
-        <label class="form-label" for="curriculum-text">Curriculum text</label>
-        <textarea class="curriculum-paste" id="curriculum-text" name="curriculum_text" maxlength="12000" required>{{ curriculum_text }}</textarea>
-        <button type="submit" class="btn btn-secondary" style="width: 100%; justify-content: center; margin-top: var(--space-sm);">
-          Parse with AI
+        <label class="form-label" for="curriculum-text">Strands and sub-strands</label>
+        <textarea class="curriculum-paste" id="curriculum-text" name="curriculum_text" maxlength="12000" required placeholder="Living Things and Their Environment&#10;- Classification of Plants&#10;- Vertebrates&#10;&#10;Matter&#10;- Mixtures&#10;- Acids and Bases">{{ curriculum_text }}</textarea>
+        <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center; margin-top: var(--space-sm);">
+          Parse and preview
         </button>
       </form>
 
       {% if curriculum_preview %}
         <div style="margin-top: var(--space-md);">
-          <h3>{% if curriculum_preview_source == 'generated' %}Review AI-generated curriculum{% else %}Review parsed curriculum{% endif %}</h3>
+          <h3>Review parsed curriculum</h3>
           <p class="page-subtitle">Check strand names and sub-strands carefully. Approving this draft will add the entries shown below.</p>
           {% if curriculum_source %}
           <p class="page-subtitle" style="font-size:.82rem;">Source: <a href="{{ curriculum_source.document_url }}" target="_blank" rel="noopener">{{ curriculum_source.title }}</a> · <a href="{{ curriculum_source.index_url }}" target="_blank" rel="noopener">Official KICD curriculum library</a></p>

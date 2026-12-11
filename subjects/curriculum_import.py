@@ -218,6 +218,103 @@ def validate_curriculum(data):
     return curriculum, warnings
 
 
+def _parse_curriculum_json(text):
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise CurriculumImportError(
+            'The pasted text is not valid JSON. Use the strand/sub-strand format instead.'
+        ) from exc
+    if isinstance(parsed, dict):
+        parsed = parsed.get('strands')
+    return validate_curriculum(parsed)
+
+
+def parse_curriculum_paste(text, subject=None):
+    """
+    Parse pasted strands and sub-strands without AI.
+
+    Formats supported:
+    - JSON {\"strands\":[{\"name\":\"…\",\"sub_strands\":[\"…\"]}]}
+    - Plain text: strand title lines, sub-strands with -, *, •, or 1.1 numbering
+    """
+    del subject  # reserved for friendlier errors later
+    raw = (text or '').strip()
+    if not raw:
+        raise CurriculumImportError('Paste strands and sub-strands before importing.')
+    if len(raw) > MAX_CURRICULUM_TEXT_LENGTH:
+        raise CurriculumImportError(
+            f'The pasted text must be {MAX_CURRICULUM_TEXT_LENGTH} characters or fewer.'
+        )
+
+    if raw.startswith('{') or raw.startswith('['):
+        return _parse_curriculum_json(raw)
+
+    sub_line = re.compile(
+        r'^(?:[-*•–]\s*|\d+\.(?!0\b)\d+(?:\.\d+)*\.?\s+)(.+)$',
+        re.IGNORECASE,
+    )
+    strand_numbered = re.compile(r'^\d+\.0\.?\s+(.+)$', re.IGNORECASE)
+
+    strands = []
+    current_name = None
+    current_subs = []
+
+    def flush():
+        nonlocal current_name, current_subs
+        if current_name:
+            strands.append({'name': current_name, 'sub_strands': list(current_subs)})
+        current_name = None
+        current_subs = []
+
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+
+        strand_match = strand_numbered.match(stripped)
+        if strand_match:
+            flush()
+            current_name = strand_match.group(1).strip()
+            continue
+
+        sub_match = sub_line.match(stripped)
+        if sub_match:
+            if not current_name:
+                raise CurriculumImportError(
+                    'Each sub-strand needs a strand title above it '
+                    f'(problem near: "{stripped[:60]}").'
+                )
+            current_subs.append(sub_match.group(1).strip())
+            continue
+
+        if stripped.lower().startswith('strand:'):
+            flush()
+            current_name = stripped.split(':', 1)[1].strip()
+            continue
+
+        if current_name and current_subs:
+            flush()
+
+        if not current_name:
+            current_name = re.sub(r'^\d+\.\d+\.?\s+', '', stripped).strip()
+        else:
+            current_subs.append(re.sub(r'^\d+\.\d+\.?\s+', '', stripped).strip())
+
+    flush()
+
+    if not strands:
+        raise CurriculumImportError(
+            'No strands were detected. Add strand titles and sub-strands with "- " or "1.1 " prefixes.'
+        )
+
+    payload = [
+        {'name': entry['name'], 'sub_strands': entry['sub_strands']}
+        for entry in strands
+    ]
+    return validate_curriculum(payload)
+
+
 def parse_curriculum_text(text, subject, client=None):
     text = (text or '').strip()
     if not text:

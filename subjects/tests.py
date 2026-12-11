@@ -9,6 +9,7 @@ from accounts.models import Role
 from subjects.curriculum_import import (
     CurriculumImportError,
     create_curriculum,
+    parse_curriculum_paste,
     parse_curriculum_text,
     validate_curriculum,
 )
@@ -76,6 +77,22 @@ class CurriculumImportTests(TestCase):
             grade_level=grade,
             discipline=discipline,
         )
+
+    def test_parse_curriculum_paste_plain_text(self):
+        text = (
+            'Living Things and Their Environment\n'
+            '- Classification of Plants\n'
+            '- Vertebrates\n'
+            '\n'
+            '1.0 Matter\n'
+            '1.1 Mixtures\n'
+        )
+        curriculum, warnings = parse_curriculum_paste(text, self.subject)
+        self.assertEqual(curriculum[0]['name'], 'Living Things and Their Environment')
+        self.assertEqual(curriculum[0]['sub_strands'][0]['name'], 'Classification of Plants')
+        self.assertEqual(curriculum[1]['name'], 'Matter')
+        self.assertEqual(curriculum[1]['sub_strands'][0]['name'], 'Mixtures')
+        self.assertEqual(warnings, [])
 
     def test_parse_curriculum_assigns_numbering_from_table_structure(self):
         client = Mock()
