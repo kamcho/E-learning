@@ -13,7 +13,7 @@ from .curriculum_import import (
     PREVIEW_MAX_AGE,
     CurriculumImportError,
     create_curriculum,
-    parse_curriculum_paste,
+    parse_curriculum_text,
 )
 from .models import Strand, SubStrand, SubStrandObjective, Subject
 from .objectives_import import (
@@ -252,7 +252,7 @@ def prepare_subject_sync(subject, curriculum_text):
         raise CurriculumSyncError('Paste strands and sub-strands for this subject.')
 
     try:
-        generated_curriculum, warnings = parse_curriculum_paste(pasted, subject)
+        generated_curriculum, warnings = parse_curriculum_text(pasted, subject)
     except CurriculumImportError as exc:
         raise CurriculumSyncError(str(exc)) from exc
 

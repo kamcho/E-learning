@@ -258,7 +258,7 @@
     <div class="card" style="margin-bottom: var(--space-md);">
       <h2 class="card-title">✨ Parse Subjects with AI</h2>
       <p class="page-subtitle" style="margin-bottom: var(--space-sm);">
-        Paste a curriculum list or Markdown page excerpt. Review the subjects and assigned disciplines before creating them for {{ active_grade.name }}.
+        Paste a curriculum designs page or subject list for {{ active_grade.name }}. OpenAI extracts subject names and disciplines for review before creation. Strand/sub-strand tables belong on each subject’s page (parse there with AI).
       </p>
       <form method="post" action="{% url 'subjects:subject_list' %}?grade={{ active_grade.slug }}" novalidate>
         {% csrf_token %}
