@@ -71,7 +71,6 @@ from .kicd_source import get_kicd_curriculum_source
 STRANDS_PER_PAGE = 20
 
 
-@login_required(login_url='accounts:signin')
 def _build_curriculum_cleanup_preview(selected_grade, cutoff):
     """Candidate strands, sub-strands, and objectives for the cleanup preview."""
     strand_ids = list(Strand.objects.filter(
