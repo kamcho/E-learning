@@ -169,15 +169,15 @@
     <div class="card" style="margin-bottom: var(--space-md);">
       <h2 class="card-title">✨ Import strands &amp; sub-strands</h2>
       <p class="page-subtitle" style="margin-bottom: var(--space-sm); font-size: 0.88rem;">
-        Paste a KICD strand/sub-strand table or outline (tabs, bullets, or numbering). OpenAI structures it for review — nothing is saved until you approve.
+        Paste KICD JSON (<code>strands</code> → <code>substrands</code> → <code>outcomes</code>), simple strand JSON, or plain text tables. Parsed locally — nothing is saved until you approve.
       </p>
       <form method="post" novalidate>
         {% csrf_token %}
         <input type="hidden" name="action" value="parse_curriculum">
-        <label class="form-label" for="curriculum-text">Strands and sub-strands</label>
-        <textarea class="curriculum-paste" id="curriculum-text" name="curriculum_text" maxlength="12000" required placeholder="Living Things and Their Environment&#10;- Classification of Plants&#10;- Vertebrates&#10;&#10;Matter&#10;- Mixtures&#10;- Acids and Bases">{{ curriculum_text }}</textarea>
+        <label class="form-label" for="curriculum-text">Curriculum paste</label>
+        <textarea class="curriculum-paste" id="curriculum-text" name="curriculum_text" maxlength="500000" required placeholder='{"strands":[{"name":"Listening and Speaking","substrands":[{"name":"…","outcomes":["…"]}]}]}'>{{ curriculum_text }}</textarea>
         <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center; margin-top: var(--space-sm);">
-          Parse with AI
+          Parse and preview
         </button>
       </form>
 
@@ -202,7 +202,16 @@
                 {% if strand.sub_strands %}
                   <ul>
                     {% for sub_strand in strand.sub_strands %}
-                      <li>{{ sub_strand.name }}</li>
+                      <li>
+                        {{ sub_strand.name }}
+                        {% if sub_strand.objectives %}
+                          <ul>
+                            {% for objective in sub_strand.objectives %}
+                              <li class="cleanup-muted" style="font-size:.88rem;">{{ objective.name }}</li>
+                            {% endfor %}
+                          </ul>
+                        {% endif %}
+                      </li>
                     {% endfor %}
                   </ul>
                 {% else %}

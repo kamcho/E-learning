@@ -78,6 +78,34 @@ class CurriculumImportTests(TestCase):
             discipline=discipline,
         )
 
+    def test_parse_kicd_bundle_json_with_substrands_and_outcomes(self):
+        payload = json.dumps({
+            'subject': 'English',
+            'grade': 'Grade 10',
+            'strands': [{
+                'code': '1.0',
+                'name': 'Listening and Speaking',
+                'substrands': [{
+                    'name': 'Extensive Listening – Identifying Key Information',
+                    'ref': '1.1.1',
+                    'outcomes': [
+                        'describe characters, places and memorable events from a recording',
+                        'pick key details for general information from a recording',
+                    ],
+                }],
+            }],
+        })
+        curriculum, warnings = parse_curriculum_paste(payload, self.subject)
+        self.assertEqual(curriculum[0]['name'], 'Listening and Speaking')
+        self.assertEqual(curriculum[0]['order'], 1)
+        self.assertEqual(len(curriculum[0]['sub_strands']), 1)
+        self.assertEqual(len(curriculum[0]['sub_strands'][0]['objectives']), 2)
+        self.assertEqual(warnings, [])
+
+        _, _, created_objectives, import_warnings = create_curriculum(self.subject, curriculum)
+        self.assertEqual(created_objectives, 2)
+        self.assertEqual(import_warnings, [])
+
     def test_parse_curriculum_paste_plain_text(self):
         text = (
             'Living Things and Their Environment\n'
@@ -186,7 +214,7 @@ class CurriculumImportTests(TestCase):
             'order': 1,
             'sub_strands': [{'name': long_name, 'order': 1}],
         }]
-        _, created_sub_strands, warnings = create_curriculum(self.subject, curriculum)
+        _, created_sub_strands, _, warnings = create_curriculum(self.subject, curriculum)
         self.assertEqual(created_sub_strands, 1)
         self.assertEqual(warnings, [])
         self.assertTrue(self.subject.strands.filter(sub_strands__name=long_name).exists())
@@ -198,7 +226,7 @@ class CurriculumImportTests(TestCase):
             'sub_strands': [{'name': 'Self Awareness', 'order': 1}],
         }]
 
-        created_strands, created_sub_strands, warnings = create_curriculum(
+        created_strands, created_sub_strands, _, warnings = create_curriculum(
             self.subject,
             curriculum,
         )
@@ -235,7 +263,7 @@ class CurriculumImportTests(TestCase):
             ],
         }]
 
-        created_strands, created_sub_strands, warnings = create_curriculum(
+        created_strands, created_sub_strands, _, warnings = create_curriculum(
             self.subject,
             curriculum,
         )
@@ -257,17 +285,15 @@ class CurriculumImportTests(TestCase):
         )
         url = reverse('subjects:subject_detail', kwargs={'slug': self.subject.slug})
         self.client.force_login(admin)
-        with patch('subjects.curriculum_import.OpenAIClient') as openai_client:
-            openai_client.return_value.chat.return_value = json.dumps({
+        response = self.client.post(url, {
+            'action': 'parse_curriculum',
+            'curriculum_text': json.dumps({
                 'strands': [{
                     'name': 'Creation',
                     'sub_strands': ['Self Awareness'],
                 }],
-            })
-            response = self.client.post(url, {
-                'action': 'parse_curriculum',
-                'curriculum_text': 'Creation | Self Awareness',
-            })
+            }),
+        })
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Review parsed curriculum')
         self.assertContains(response, 'Approve and import curriculum')

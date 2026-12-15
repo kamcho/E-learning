@@ -26,6 +26,7 @@ from .curriculum_import import (
     create_curriculum,
     generate_curriculum_for_subject,
     load_curriculum_preview,
+    parse_curriculum_paste,
     parse_curriculum_text,
     sign_curriculum_preview,
 )
@@ -717,7 +718,7 @@ def subject_detail(request, slug):
         curriculum_text = request.POST.get('curriculum_text', '')
         form = StrandForm(initial={'subject': subject})
         try:
-            curriculum_preview, curriculum_import_warnings = parse_curriculum_text(
+            curriculum_preview, curriculum_import_warnings = parse_curriculum_paste(
                 curriculum_text,
                 subject,
             )
@@ -745,7 +746,7 @@ def subject_detail(request, slug):
         form = StrandForm(initial={'subject': subject})
         try:
             curriculum = load_curriculum_preview(request.POST.get('preview_token', ''))
-            created_strands, created_sub_strands, import_warnings = create_curriculum(
+            created_strands, created_sub_strands, created_objectives, import_warnings = create_curriculum(
                 subject,
                 curriculum,
             )
@@ -754,8 +755,9 @@ def subject_detail(request, slug):
         else:
             messages.success(
                 request,
-                f'Curriculum imported: {created_strands} strand(s) and '
-                f'{created_sub_strands} sub-strand(s) created. Existing entries were kept.',
+                f'Curriculum imported: {created_strands} strand(s), '
+                f'{created_sub_strands} sub-strand(s), and {created_objectives} outcome(s) created. '
+                f'Existing entries were kept.',
             )
             for warning in import_warnings:
                 messages.warning(request, warning)

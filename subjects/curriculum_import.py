@@ -8,16 +8,22 @@ from django.utils.text import slugify
 from core.ai.client import OpenAIClient
 from core.ai.exceptions import AIServiceError
 
-from .forms import StrandForm, SubStrandForm
-from .models import Strand, SubStrand
+from .forms import StrandForm, SubStrandForm, SubStrandObjectiveForm
+from .models import Strand, SubStrand, SubStrandObjective
+from .objectives_import import (
+    ObjectivesImportError,
+    SUBSTRAND_OBJECTIVE_NAME_MAX,
+    _clean_objective_name,
+)
 
 STRAND_NAME_MAX_LENGTH = Strand._meta.get_field('name').max_length
 SUBSTRAND_NAME_MAX_LENGTH = SubStrand._meta.get_field('name').max_length
 
 
-MAX_CURRICULUM_TEXT_LENGTH = 12000
+MAX_CURRICULUM_TEXT_LENGTH = 500_000
 MAX_STRANDS = 100
 MAX_SUBSTRANDS = 500
+MAX_CURRICULUM_OBJECTIVES = 2500
 PREVIEW_SALT = 'subjects.curriculum-import-preview'
 PREVIEW_MAX_AGE = 30 * 60
 
@@ -184,8 +190,16 @@ def validate_curriculum(data):
 
         sub_strands = []
         seen_sub_strands = set()
+        objective_count = 0
         for sub_index, raw_sub_strand in enumerate(raw_sub_strands, start=1):
+            raw_objectives = []
             if isinstance(raw_sub_strand, dict):
+                raw_objectives = (
+                    raw_sub_strand.get('objectives')
+                    or raw_sub_strand.get('outcomes')
+                    or raw_sub_strand.get('learning_outcomes')
+                    or []
+                )
                 raw_sub_strand = raw_sub_strand.get('name')
             try:
                 sub_name = _clean_name(
@@ -204,12 +218,47 @@ def validate_curriculum(data):
                 )
                 continue
             seen_sub_strands.add(normalized_sub_name)
-            sub_strands.append({'name': sub_name, 'order': len(sub_strands) + 1})
+
+            objectives = []
+            if isinstance(raw_objectives, list):
+                seen_objectives = set()
+                for obj_index, raw_obj in enumerate(raw_objectives, start=1):
+                    if isinstance(raw_obj, dict):
+                        raw_obj = raw_obj.get('name') or raw_obj.get('objective') or raw_obj.get('text')
+                    try:
+                        obj_name = _clean_objective_name(
+                            raw_obj,
+                            f'Outcome {obj_index} under "{sub_name}"',
+                            max_length=SUBSTRAND_OBJECTIVE_NAME_MAX,
+                        )
+                    except ObjectivesImportError as exc:
+                        warnings.append(str(exc))
+                        continue
+                    obj_key = obj_name.casefold()
+                    if obj_key in seen_objectives:
+                        warnings.append(
+                            f'Skipped duplicate outcome under "{sub_name}": "{obj_name[:40]}..."'
+                        )
+                        continue
+                    seen_objectives.add(obj_key)
+                    objectives.append({'name': obj_name, 'order': len(objectives) + 1})
+                    objective_count += 1
+
+            sub_entry = {'name': sub_name, 'order': len(sub_strands) + 1}
+            if objectives:
+                sub_entry['objectives'] = objectives
+            sub_strands.append(sub_entry)
             sub_strand_count += 1
+
+        strand_order = item.get('order')
+        if strand_order is None and item.get('code'):
+            code_match = re.match(r'\s*(\d+)', str(item.get('code')))
+            if code_match:
+                strand_order = int(code_match.group(1))
 
         curriculum.append({
             'name': name,
-            'order': strand_index,
+            'order': strand_order if isinstance(strand_order, int) else strand_index,
             'sub_strands': sub_strands,
         })
 
@@ -217,7 +266,56 @@ def validate_curriculum(data):
         raise CurriculumImportError(
             f'A maximum of {MAX_SUBSTRANDS} sub-strands can be imported at once.'
         )
+    total_objectives = sum(
+        len(sub.get('objectives', []))
+        for strand in curriculum
+        for sub in strand['sub_strands']
+    )
+    if total_objectives > MAX_CURRICULUM_OBJECTIVES:
+        raise CurriculumImportError(
+            f'A maximum of {MAX_CURRICULUM_OBJECTIVES} outcomes can be imported at once.'
+        )
     return curriculum, warnings
+
+
+def _coerce_kicd_bundle_strands(parsed):
+    """Accept KICD export JSON with substrands + outcomes nested under strands."""
+    if not isinstance(parsed, dict):
+        return parsed
+    strands = parsed.get('strands')
+    if not isinstance(strands, list) or not strands:
+        return parsed.get('strands')
+    first = strands[0]
+    if not isinstance(first, dict):
+        return strands
+    if 'substrands' not in first and 'subStrands' not in first:
+        return strands
+
+    payload = []
+    for strand in strands:
+        if not isinstance(strand, dict):
+            continue
+        sub_key = 'substrands' if 'substrands' in strand else 'subStrands'
+        raw_subs = strand.get(sub_key) or []
+        sub_strands = []
+        for sub in raw_subs:
+            if isinstance(sub, str):
+                sub_strands.append({'name': sub})
+            elif isinstance(sub, dict):
+                sub_strands.append({
+                    'name': sub.get('name'),
+                    'objectives': (
+                        sub.get('outcomes')
+                        or sub.get('objectives')
+                        or sub.get('learning_outcomes')
+                        or []
+                    ),
+                })
+        entry = {'name': strand.get('name'), 'sub_strands': sub_strands}
+        if strand.get('code'):
+            entry['code'] = strand.get('code')
+        payload.append(entry)
+    return payload
 
 
 _STRAND_NUMBER_RE = re.compile(r'^\s*(\d+)\.0\.?\s*(.+?)\s*$', re.IGNORECASE)
@@ -305,7 +403,11 @@ def _parse_curriculum_json(text):
             'The pasted text is not valid JSON. Use the strand/sub-strand format instead.'
         ) from exc
     if isinstance(parsed, dict):
-        parsed = parsed.get('strands')
+        parsed = _coerce_kicd_bundle_strands(parsed)
+    elif isinstance(parsed, list):
+        pass
+    else:
+        raise CurriculumImportError('JSON must be an object with "strands" or a list of strands.')
     return validate_curriculum(parsed)
 
 
@@ -314,6 +416,7 @@ def parse_curriculum_paste(text, subject=None):
     Parse pasted strands and sub-strands without AI.
 
     Formats supported:
+    - KICD bundle JSON with strands, substrands, and outcomes (no AI)
     - JSON {\"strands\":[{\"name\":\"…\",\"sub_strands\":[\"…\"]}]}
     - Plain text: strand title lines, sub-strands with -, *, •, or 1.1 numbering
     """
@@ -483,6 +586,7 @@ def create_curriculum(subject, curriculum):
     curriculum, warnings = validate_curriculum(curriculum)
     created_strands = 0
     created_sub_strands = 0
+    created_objectives = 0
 
     for strand_data in curriculum:
         strand = Strand.objects.filter(
@@ -516,29 +620,64 @@ def create_curriculum(subject, curriculum):
         )
         for sub_strand_data in strand_data['sub_strands']:
             sub_name = sub_strand_data['name']
-            if sub_name in existing_names:
+            sub_strand = SubStrand.objects.filter(strand=strand, name=sub_name).first()
+            if sub_strand is None:
+                if sub_name in existing_names:
+                    warnings.append(
+                        f'Sub-strand "{sub_name}" already exists under "{strand.name}"; skipped.'
+                    )
+                    continue
+                form = SubStrandForm(data={
+                    'name': sub_name,
+                    'slug': '',
+                    'order': sub_strand_data['order'],
+                    'strand': strand.pk,
+                    'is_active': True,
+                })
+                if not form.is_valid():
+                    warnings.append(
+                        f'Could not create sub-strand "{sub_name}": {form.errors.as_text()}'
+                    )
+                    continue
+                try:
+                    sub_strand = form.save()
+                except (DataError, IntegrityError) as exc:
+                    warnings.append(f'Could not create sub-strand "{sub_name}": {exc}')
+                    continue
+                created_sub_strands += 1
+                existing_names.add(sub_name)
+            else:
                 warnings.append(
                     f'Sub-strand "{sub_name}" already exists under "{strand.name}"; skipped.'
                 )
-                continue
-            form = SubStrandForm(data={
-                'name': sub_name,
-                'slug': '',
-                'order': sub_strand_data['order'],
-                'strand': strand.pk,
-                'is_active': True,
-            })
-            if not form.is_valid():
-                warnings.append(
-                    f'Could not create sub-strand "{sub_name}": {form.errors.as_text()}'
-                )
-                continue
-            try:
-                form.save()
-            except (DataError, IntegrityError) as exc:
-                warnings.append(f'Could not create sub-strand "{sub_name}": {exc}')
-                continue
-            created_sub_strands += 1
-            existing_names.add(sub_name)
 
-    return created_strands, created_sub_strands, warnings
+            for objective_data in sub_strand_data.get('objectives', []):
+                obj_name = objective_data['name']
+                if SubStrandObjective.objects.filter(
+                    sub_strand=sub_strand,
+                    name__iexact=obj_name,
+                ).exists():
+                    warnings.append(
+                        f'Outcome already exists under "{sub_name}": skipped.'
+                    )
+                    continue
+                obj_form = SubStrandObjectiveForm(data={
+                    'name': obj_name,
+                    'slug': '',
+                    'order': objective_data['order'],
+                    'sub_strand': sub_strand.pk,
+                    'is_active': True,
+                })
+                if not obj_form.is_valid():
+                    warnings.append(
+                        f'Could not create outcome under "{sub_name}": {obj_form.errors.as_text()}'
+                    )
+                    continue
+                try:
+                    obj_form.save()
+                except (DataError, IntegrityError) as exc:
+                    warnings.append(f'Could not create outcome under "{sub_name}": {exc}')
+                    continue
+                created_objectives += 1
+
+    return created_strands, created_sub_strands, created_objectives, warnings

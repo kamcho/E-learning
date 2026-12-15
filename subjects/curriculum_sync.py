@@ -296,7 +296,7 @@ def approve_subject_sync(subject, token):
     warnings = list(preview.get('warnings') or [])
     curriculum = preview.get('curriculum') or []
     if curriculum:
-        strands_created, sub_strands_created, curriculum_warnings = create_curriculum(
+        strands_created, sub_strands_created, _objectives_created, curriculum_warnings = create_curriculum(
             subject,
             curriculum,
         )
