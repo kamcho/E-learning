@@ -258,17 +258,19 @@ class CurriculumImportTests(TestCase):
         url = reverse('subjects:subject_detail', kwargs={'slug': self.subject.slug})
         self.client.force_login(admin)
         with patch('subjects.curriculum_import.OpenAIClient') as openai_client:
-            openai_client.return_value.chat.return_value = json.dumps([{
-                'name': 'Creation',
-                'sub_strands': ['Self Awareness'],
-            }])
+            openai_client.return_value.chat.return_value = json.dumps({
+                'strands': [{
+                    'name': 'Creation',
+                    'sub_strands': ['Self Awareness'],
+                }],
+            })
             response = self.client.post(url, {
                 'action': 'parse_curriculum',
                 'curriculum_text': 'Creation | Self Awareness',
             })
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Review parsed curriculum')
-        self.assertContains(response, 'Confirm and create curriculum')
+        self.assertContains(response, 'Approve and import curriculum')
         self.assertEqual(self.subject.strands.count(), 0)
 
         response = self.client.post(url, {

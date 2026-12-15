@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime, time, timedelta
 from functools import wraps
 
@@ -71,6 +72,126 @@ STRANDS_PER_PAGE = 20
 
 
 @login_required(login_url='accounts:signin')
+def _build_curriculum_cleanup_preview(selected_grade, cutoff):
+    """Candidate strands, sub-strands, and objectives for the cleanup preview."""
+    strand_ids = list(Strand.objects.filter(
+        subject__grade_level=selected_grade, created_at__gt=cutoff,
+    ).values_list('pk', flat=True))
+    sub_strand_ids = list(SubStrand.objects.filter(
+        strand__subject__grade_level=selected_grade,
+    ).filter(
+        Q(created_at__gt=cutoff) | Q(strand_id__in=strand_ids)
+    ).values_list('pk', flat=True))
+    strand_obj_ids = list(StrandObjective.objects.filter(
+        strand__subject__grade_level=selected_grade,
+    ).filter(
+        Q(created_at__gt=cutoff) | Q(strand_id__in=strand_ids)
+    ).values_list('pk', flat=True))
+    substrand_obj_ids = list(SubStrandObjective.objects.filter(
+        sub_strand__strand__subject__grade_level=selected_grade,
+    ).filter(
+        Q(created_at__gt=cutoff) | Q(sub_strand_id__in=sub_strand_ids)
+    ).values_list('pk', flat=True))
+    objective_sub_ids = list(SubStrandObjective.objects.filter(
+        pk__in=substrand_obj_ids,
+    ).values_list('sub_strand_id', flat=True))
+    impacted_sub_ids = set(sub_strand_ids) | set(objective_sub_ids)
+    questions = list(Question.objects.filter(sub_strand_id__in=sub_strand_ids)
+                     .select_related('sub_strand', 'sub_strand__strand', 'sub_strand__strand__subject')
+                     .order_by('sub_strand__strand__subject__name', 'sub_strand__strand__name', 'sub_strand__name', 'created_at'))
+    quizzes = list(Quiz.objects.filter(
+        Q(strand_id__in=strand_ids) | Q(sub_strand_id__in=sub_strand_ids)
+    ).order_by('title'))
+
+    strand_rows = []
+    for strand in Strand.objects.filter(
+        Q(pk__in=strand_ids) |
+        Q(pk__in=strand_obj_ids) |
+        Q(sub_strands__pk__in=impacted_sub_ids),
+        subject__grade_level=selected_grade,
+    ).select_related('subject').distinct().order_by('subject__name', 'name'):
+        strand_deleted = strand.pk in strand_ids
+        sub_rows = []
+        for sub in SubStrand.objects.filter(strand=strand, pk__in=impacted_sub_ids).order_by('name'):
+            sub_rows.append({
+                'sub_strand': sub,
+                'deleted': sub.pk in sub_strand_ids,
+                'selectable': sub.pk in sub_strand_ids and not strand_deleted,
+                'objectives': list(SubStrandObjective.objects.filter(pk__in=substrand_obj_ids, sub_strand=sub).order_by('name')),
+                'questions': [question for question in questions if question.sub_strand_id == sub.pk],
+            })
+        strand_rows.append({
+            'strand': strand,
+            'deleted': strand_deleted,
+            'selectable': strand_deleted,
+            'strand_objectives': list(StrandObjective.objects.filter(pk__in=strand_obj_ids, strand=strand).order_by('name')),
+            'doomed_sub_rows': sub_rows,
+        })
+
+    return {
+        'strands': strand_rows,
+        'strand_ids': strand_ids,
+        'sub_strand_ids': sub_strand_ids,
+        'strand_obj_ids': strand_obj_ids,
+        'substrand_obj_ids': substrand_obj_ids,
+        'strand_count': len(strand_ids),
+        'sub_strand_count': len(sub_strand_ids),
+        'objective_count': len(strand_obj_ids) + len(substrand_obj_ids),
+        'strand_objective_count': len(strand_obj_ids),
+        'sub_strand_objective_count': len(substrand_obj_ids),
+        'question_count': len(questions),
+        'quiz_count': len(quizzes),
+        'quizzes': quizzes,
+        'has_records': bool(strand_ids or sub_strand_ids or strand_obj_ids or substrand_obj_ids),
+    }
+
+
+def _parse_cleanup_selection(post_data, preview_data):
+    """Read checked strand/sub-strand ids and restrict to preview candidates."""
+    allowed_strands = set(preview_data['strand_ids'])
+    allowed_subs = set(preview_data['sub_strand_ids'])
+
+    def _int_ids(name):
+        values = set()
+        for raw in post_data.getlist(name):
+            try:
+                values.add(int(raw))
+            except (TypeError, ValueError):
+                continue
+        return values
+
+    selected_strands = _int_ids('delete_strands') & allowed_strands
+    selected_subs = _int_ids('delete_sub_strands') & allowed_subs
+
+    cascade_sub_ids = set()
+    if selected_strands:
+        cascade_sub_ids = set(SubStrand.objects.filter(
+            strand_id__in=selected_strands,
+        ).values_list('pk', flat=True))
+
+    subs_to_delete = cascade_sub_ids | (selected_subs & allowed_subs)
+    return selected_strands, subs_to_delete
+
+
+def _delete_selected_curriculum_cleanup(preview_data, selected_strands, subs_to_delete):
+    strand_obj_ids = set(preview_data['strand_obj_ids'])
+    substrand_obj_ids = set(preview_data['substrand_obj_ids'])
+
+    with transaction.atomic():
+        SubStrandObjective.objects.filter(
+            pk__in=substrand_obj_ids,
+            sub_strand_id__in=subs_to_delete,
+        ).delete()
+        StrandObjective.objects.filter(
+            pk__in=strand_obj_ids,
+            strand_id__in=selected_strands,
+        ).delete()
+        if subs_to_delete:
+            SubStrand.objects.filter(pk__in=subs_to_delete).delete()
+        if selected_strands:
+            Strand.objects.filter(pk__in=selected_strands).delete()
+
+
 def curriculum_cleanup_view(request):
     """Preview and remove curriculum records after a selected cutoff for one grade."""
     from django.core.exceptions import ValidationError
@@ -93,6 +214,14 @@ def curriculum_cleanup_view(request):
     except (ValueError, TypeError):
         selected_grade = None
         error = 'Choose a valid grade.'
+    if not selected_grade and grade_id and not error:
+        selected_grade = GradeLevel.objects.filter(slug=grade_id).first()
+        if selected_grade is None:
+            slug_match = re.search(r'(\d+)', str(grade_id))
+            if slug_match:
+                selected_grade = GradeLevel.objects.filter(
+                    slug=f'grade-{slug_match.group(1)}',
+                ).first()
     cutoff = default_cutoff
 
     if cutoff_text:
@@ -104,69 +233,18 @@ def curriculum_cleanup_view(request):
 
     preview = None
     if selected_grade and not error and (action in ('preview', 'delete')):
-        strand_ids = list(Strand.objects.filter(
-            subject__grade_level=selected_grade, created_at__gt=cutoff,
-        ).values_list('pk', flat=True))
-        sub_strand_ids = list(SubStrand.objects.filter(
-            strand__subject__grade_level=selected_grade,
-        ).filter(
-            Q(created_at__gt=cutoff) | Q(strand_id__in=strand_ids)
-        ).values_list('pk', flat=True))
-        strand_obj_ids = list(StrandObjective.objects.filter(
-            strand__subject__grade_level=selected_grade,
-        ).filter(
-            Q(created_at__gt=cutoff) | Q(strand_id__in=strand_ids)
-        ).values_list('pk', flat=True))
-        substrand_obj_ids = list(SubStrandObjective.objects.filter(
-            sub_strand__strand__subject__grade_level=selected_grade,
-        ).filter(
-            Q(created_at__gt=cutoff) | Q(sub_strand_id__in=sub_strand_ids)
-        ).values_list('pk', flat=True))
-        objective_sub_ids = list(SubStrandObjective.objects.filter(
-            pk__in=substrand_obj_ids,
-        ).values_list('sub_strand_id', flat=True))
-        impacted_sub_ids = set(sub_strand_ids) | set(objective_sub_ids)
-        questions = list(Question.objects.filter(sub_strand_id__in=sub_strand_ids)
-                         .select_related('sub_strand', 'sub_strand__strand', 'sub_strand__strand__subject')
-                         .order_by('sub_strand__strand__subject__name', 'sub_strand__strand__name', 'sub_strand__name', 'created_at'))
-        quizzes = list(Quiz.objects.filter(
-            Q(strand_id__in=strand_ids) | Q(sub_strand_id__in=sub_strand_ids)
-        ).order_by('title'))
-
-        strand_rows = []
-        for strand in Strand.objects.filter(
-            Q(pk__in=strand_ids) |
-            Q(pk__in=strand_obj_ids) |
-            Q(sub_strands__pk__in=impacted_sub_ids),
-            subject__grade_level=selected_grade,
-        ).select_related('subject').distinct().order_by('subject__name', 'name'):
-            strand_deleted = strand.pk in strand_ids
-            sub_rows = []
-            for sub in SubStrand.objects.filter(strand=strand, pk__in=impacted_sub_ids).order_by('name'):
-                sub_rows.append({
-                    'sub_strand': sub,
-                    'deleted': sub.pk in sub_strand_ids,
-                    'objectives': list(SubStrandObjective.objects.filter(pk__in=substrand_obj_ids, sub_strand=sub).order_by('name')),
-                    'questions': [question for question in questions if question.sub_strand_id == sub.pk],
-                })
-            strand_rows.append({
-                'strand': strand,
-                'deleted': strand_deleted,
-                'strand_objectives': list(StrandObjective.objects.filter(pk__in=strand_obj_ids, strand=strand).order_by('name')),
-                'doomed_sub_rows': sub_rows,
-            })
-
+        preview_data = _build_curriculum_cleanup_preview(selected_grade, cutoff)
         preview = {
-            'strands': strand_rows,
-            'strand_count': len(strand_ids),
-            'sub_strand_count': len(sub_strand_ids),
-            'objective_count': len(strand_obj_ids) + len(substrand_obj_ids),
-            'strand_objective_count': len(strand_obj_ids),
-            'sub_strand_objective_count': len(substrand_obj_ids),
-            'question_count': len(questions),
-            'quiz_count': len(quizzes),
-            'quizzes': quizzes,
-            'has_records': bool(strand_ids or sub_strand_ids or strand_obj_ids or substrand_obj_ids),
+            'strands': preview_data['strands'],
+            'strand_count': preview_data['strand_count'],
+            'sub_strand_count': preview_data['sub_strand_count'],
+            'objective_count': preview_data['objective_count'],
+            'strand_objective_count': preview_data['strand_objective_count'],
+            'sub_strand_objective_count': preview_data['sub_strand_objective_count'],
+            'question_count': preview_data['question_count'],
+            'quiz_count': preview_data['quiz_count'],
+            'quizzes': preview_data['quizzes'],
+            'has_records': preview_data['has_records'],
         }
 
         if action == 'delete':
@@ -175,13 +253,14 @@ def curriculum_cleanup_view(request):
             elif not preview['has_records']:
                 error = 'There are no matching curriculum records to delete.'
             else:
-                with transaction.atomic():
-                    SubStrandObjective.objects.filter(pk__in=substrand_obj_ids).delete()
-                    StrandObjective.objects.filter(pk__in=strand_obj_ids).delete()
-                    SubStrand.objects.filter(pk__in=sub_strand_ids).delete()
-                    Strand.objects.filter(pk__in=strand_ids).delete()
-                messages.success(request, 'The previewed curriculum records were deleted.')
-                return redirect('subjects:curriculum_cleanup')
+                selected_strands, subs_to_delete = _parse_cleanup_selection(request.POST, preview_data)
+                if not selected_strands and not subs_to_delete:
+                    error = 'Select at least one strand or sub-strand to delete.'
+                else:
+                    _delete_selected_curriculum_cleanup(preview_data, selected_strands, subs_to_delete)
+                    messages.success(request, 'The selected curriculum records were deleted.')
+                    query = f'?grade={selected_grade.pk}&cutoff={timezone.localtime(cutoff, current_tz).strftime("%Y-%m-%dT%H:%M")}'
+                    return redirect(f"{reverse('subjects:curriculum_cleanup')}{query}")
 
     cutoff_value = timezone.localtime(cutoff, current_tz).strftime('%Y-%m-%dT%H:%M')
     return render(request, 'subjects/curriculum_cleanup.html', {

@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 
 from django.db.models import Avg, Count
 from django.shortcuts import render, get_object_or_404, redirect
+from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.utils import timezone
 from django.utils.http import urlencode
@@ -62,6 +63,8 @@ def landing_page(request):
         monthly_price = plans[0].price_kes
 
     from core.landing_assistant import assistant_is_enabled
+    support_number = (getattr(settings, 'WHATSAPP_DISPLAY_NUMBER', '') or '').strip()
+    support_number_digits = ''.join(character for character in support_number if character.isdigit())
 
     return render(request, 'core/landing.html', {
         'subscription_plans': plans,
@@ -70,6 +73,8 @@ def landing_page(request):
         'landing_weekly_price': weekly_price,
         'landing_exam_price': exam_price,
         'landing_assistant_enabled': assistant_is_enabled(),
+        'support_whatsapp_number': support_number_digits,
+        'support_whatsapp_display': support_number,
     })
 
 

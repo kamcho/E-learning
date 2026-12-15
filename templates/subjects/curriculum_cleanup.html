@@ -19,13 +19,17 @@
   .cleanup-button { border: 0; border-radius: 8px; padding: .65rem 1rem; cursor: pointer; font-weight: 700; }
   .cleanup-primary { background: #126b45; color: white; }
   .cleanup-delete { background: #a51d24; color: white; }
+  .cleanup-secondary { background: var(--clr-surface-alt, #f3f4f6); color: inherit; border: 1px solid var(--clr-border, #ddd); }
+  .cleanup-pick { display: inline-flex; align-items: center; gap: .5rem; font-weight: 600; cursor: pointer; }
+  .cleanup-pick input { width: 1.1rem; height: 1.1rem; cursor: pointer; }
+  .cleanup-toolbar { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
 </style>
 {% endblock %}
 
 {% block content %}
 <main class="cleanup-wrap">
   <h1>Curriculum cleanup</h1>
-  <p>Select a grade and cutoff time. The preview includes anything that will be removed through cascade deletion.</p>
+  <p>Select a grade and cutoff time. Preview what matches, tick only the strands or sub-strands you want removed, then confirm delete.</p>
 
   <section class="cleanup-card">
     <form method="post" class="cleanup-form">
@@ -53,53 +57,115 @@
       <h2>Preview for {{ selected_grade.name }}</h2>
       <p>Created after {{ cutoff_display }} ({{ server_timezone }})</p>
       <div class="cleanup-summary">
-        <span class="cleanup-count">{{ preview.strand_count }} strands</span>
-        <span class="cleanup-count">{{ preview.sub_strand_count }} sub-strands</span>
-        <span class="cleanup-count">{{ preview.objective_count }} objectives</span>
-        <span class="cleanup-count">{{ preview.question_count }} questions</span>
-        <span class="cleanup-count">{{ preview.quiz_count }} quizzes</span>
+        <span class="cleanup-count">Up to {{ preview.strand_count }} strand{{ preview.strand_count|pluralize }}</span>
+        <span class="cleanup-count">Up to {{ preview.sub_strand_count }} sub-strand{{ preview.sub_strand_count|pluralize }}</span>
+        <span class="cleanup-count">{{ preview.objective_count }} objective{{ preview.objective_count|pluralize }}</span>
+        <span class="cleanup-count">{{ preview.question_count }} question{{ preview.question_count|pluralize }}</span>
+        <span class="cleanup-count">{{ preview.quiz_count }} quiz{{ preview.quiz_count|pluralize }}</span>
       </div>
 
       {% if preview.strands %}
-        {% for row in preview.strands %}
-          <article class="cleanup-strand">
-            <h3>{{ row.strand.subject.name }} — {{ row.strand.name }}{% if row.deleted %} <span class="cleanup-danger">(strand will be deleted)</span>{% endif %}</h3>
-            {% if row.strand_objectives %}
-              <strong>Strand objectives</strong>
-              <ul>{% for objective in row.strand_objectives %}<li>{{ objective.name }}</li>{% endfor %}</ul>
-            {% endif %}
-            {% for subrow in row.doomed_sub_rows %}
-              <div class="cleanup-sub">
-                <h4>{{ subrow.sub_strand.name }}{% if row.deleted %} <span class="cleanup-danger">(will be deleted with strand)</span>{% elif subrow.deleted %} <span class="cleanup-danger">(sub-strand will be deleted)</span>{% endif %}</h4>
-                {% if subrow.objectives %}<strong>Objectives</strong><ul>{% for objective in subrow.objectives %}<li>{{ objective.name }}</li>{% endfor %}</ul>{% endif %}
-                {% if subrow.questions %}
-                  <strong>Questions ({{ subrow.questions|length }})</strong>
-                  <ul>{% for question in subrow.questions %}<li>{{ question.quiz|default:"(question has no text)"|truncatechars:220 }} <span class="cleanup-muted">· {{ question.created_at|date:"Y-m-d H:i" }}</span></li>{% endfor %}</ul>
-                {% else %}<p class="cleanup-muted">No questions under this sub-strand.</p>{% endif %}
-              </div>
-            {% endfor %}
-          </article>
-        {% endfor %}
-      {% else %}
-        <p>No matching strands, sub-strands, or objectives were found.</p>
-      {% endif %}
-
-      {% if preview.quizzes %}
-        <h3>Quizzes deleted through cascade</h3>
-        <ul>{% for quiz in preview.quizzes %}<li>{{ quiz.title }}</li>{% endfor %}</ul>
-      {% endif %}
-
-      {% if preview.has_records %}
-        <form method="post" class="cleanup-card">
+        <form method="post" id="cleanup-delete-form">
           {% csrf_token %}
           <input type="hidden" name="grade" value="{{ selected_grade.pk }}">
           <input type="hidden" name="cutoff" value="{{ cutoff_value }}">
-          <label class="cleanup-danger"><input type="checkbox" name="confirm_delete" value="yes" required> I reviewed this list and want to permanently delete these records.</label>
-          <p class="cleanup-muted">Questions and quizzes attached to deleted strands or sub-strands will also be removed, even if they were created before the cutoff.</p>
-          <button class="cleanup-button cleanup-delete" type="submit" name="action" value="delete">Delete previewed records</button>
+          <div class="cleanup-toolbar">
+            <button type="button" class="cleanup-button cleanup-secondary" id="cleanup-select-all">Select all</button>
+            <button type="button" class="cleanup-button cleanup-secondary" id="cleanup-select-none">Clear selection</button>
+          </div>
+          {% for row in preview.strands %}
+            <article class="cleanup-strand">
+              <h3>
+                {% if row.selectable %}
+                  <label class="cleanup-pick">
+                    <input type="checkbox" class="cleanup-strand-cb" name="delete_strands" value="{{ row.strand.pk }}" checked>
+                    <span>{{ row.strand.subject.name }} — {{ row.strand.name }}</span>
+                  </label>
+                  <span class="cleanup-danger">(whole strand)</span>
+                {% else %}
+                  {{ row.strand.subject.name }} — {{ row.strand.name }}
+                {% endif %}
+              </h3>
+              {% if row.strand_objectives %}
+                <strong>Strand objectives</strong>
+                <ul>{% for objective in row.strand_objectives %}<li>{{ objective.name }}</li>{% endfor %}</ul>
+              {% endif %}
+              {% for subrow in row.doomed_sub_rows %}
+                <div class="cleanup-sub">
+                  <h4>
+                    {% if row.selectable %}
+                      <span class="cleanup-muted">{{ subrow.sub_strand.name }} (removed with strand)</span>
+                    {% elif subrow.selectable %}
+                      <label class="cleanup-pick">
+                        <input type="checkbox" class="cleanup-sub-cb" name="delete_sub_strands" value="{{ subrow.sub_strand.pk }}" checked>
+                        <span>{{ subrow.sub_strand.name }}</span>
+                      </label>
+                    {% else %}
+                      {{ subrow.sub_strand.name }}
+                    {% endif %}
+                  </h4>
+                  {% if subrow.objectives %}<strong>Objectives</strong><ul>{% for objective in subrow.objectives %}<li>{{ objective.name }}</li>{% endfor %}</ul>{% endif %}
+                  {% if subrow.questions %}
+                    <strong>Questions ({{ subrow.questions|length }})</strong>
+                    <ul>{% for question in subrow.questions %}<li>{{ question.quiz|default:"(question has no text)"|truncatechars:220 }} <span class="cleanup-muted">· {{ question.created_at|date:"Y-m-d H:i" }}</span></li>{% endfor %}</ul>
+                  {% else %}<p class="cleanup-muted">No questions under this sub-strand.</p>{% endif %}
+                </div>
+              {% endfor %}
+            </article>
+          {% endfor %}
+
+          {% if preview.quizzes %}
+            <h3>Quizzes removed with selected strands / sub-strands</h3>
+            <ul>{% for quiz in preview.quizzes %}<li>{{ quiz.title }}</li>{% endfor %}</ul>
+          {% endif %}
+
+          {% if preview.has_records %}
+            <div style="margin-top: 1.25rem;">
+              <label class="cleanup-danger"><input type="checkbox" name="confirm_delete" value="yes" required> I reviewed the selection and want to permanently delete the checked records.</label>
+              <p class="cleanup-muted">Questions and quizzes under deleted sub-strands are removed too, including any created before the cutoff.</p>
+              <button class="cleanup-button cleanup-delete" type="submit" name="action" value="delete" style="margin-top: .75rem;">Delete selected</button>
+            </div>
+          {% endif %}
         </form>
+      {% else %}
+        <p>No matching strands, sub-strands, or objectives were found.</p>
       {% endif %}
     </section>
   {% endif %}
 </main>
+<script>
+(function () {
+  var form = document.getElementById('cleanup-delete-form');
+  if (!form) return;
+  var strandBoxes = form.querySelectorAll('.cleanup-strand-cb');
+  var subBoxes = form.querySelectorAll('.cleanup-sub-cb');
+  var selectAll = document.getElementById('cleanup-select-all');
+  var selectNone = document.getElementById('cleanup-select-none');
+  function setAll(boxes, checked) {
+    boxes.forEach(function (cb) { cb.checked = checked; });
+  }
+  if (selectAll) {
+    selectAll.addEventListener('click', function () {
+      setAll(strandBoxes, true);
+      setAll(subBoxes, true);
+    });
+  }
+  if (selectNone) {
+    selectNone.addEventListener('click', function () {
+      setAll(strandBoxes, false);
+      setAll(subBoxes, false);
+    });
+  }
+  strandBoxes.forEach(function (strandCb) {
+    strandCb.addEventListener('change', function () {
+      if (!strandCb.checked) return;
+      var article = strandCb.closest('.cleanup-strand');
+      if (!article) return;
+      article.querySelectorAll('.cleanup-sub-cb').forEach(function (subCb) {
+        subCb.checked = false;
+      });
+    });
+  });
+})();
+</script>
 {% endblock %}
