@@ -1,0 +1,34 @@
+name: St Anthony update staff login
+
+on:
+  workflow_dispatch:
+    inputs:
+      username:
+        description: Staff username
+        required: true
+        default: SR MARGARET
+      password:
+        description: Staff password
+        required: true
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Rename staff user and set password
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DROPLET_HOST }}
+          username: ${{ secrets.DROPLET_USER }}
+          password: ${{ secrets.DROPLET_SSH_PASSWORD }}
+          script_stop: true
+          script: |
+            set -euo pipefail
+            cd /srv/stanthony
+            git fetch origin
+            git reset --hard origin/main
+            export STAFF_USERNAME='${{ github.event.inputs.username }}'
+            export STAFF_PASSWORD='${{ github.event.inputs.password }}'
+            sudo -u stanthony env STAFF_USERNAME="$STAFF_USERNAME" STAFF_PASSWORD="$STAFF_PASSWORD" \
+              /srv/stanthony/.venv/bin/python /srv/stanthony/deploy/update_staff_user.py
