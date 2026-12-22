@@ -78,10 +78,84 @@ class CurriculumImportTests(TestCase):
             discipline=discipline,
         )
 
+    def test_parse_single_strand_object_with_sub_strands_and_outcomes(self):
+        payload = json.dumps({
+            'name': 'Listening and Speaking',
+            'sub_strands': [
+                {
+                    'name': 'Extensive Listening',
+                    'outcomes': ['Listen to a text for enjoyment and general information.'],
+                },
+                {
+                    'name': 'Speaking',
+                    'outcomes': ['First speaking block.'],
+                },
+                {
+                    'name': 'Speaking',
+                    'outcomes': ['Second speaking block.'],
+                },
+            ],
+        })
+        curriculum, warnings = parse_curriculum_paste(payload, self.subject)
+        self.assertEqual(len(curriculum), 1)
+        self.assertEqual(curriculum[0]['name'], 'Listening and Speaking')
+        self.assertEqual(len(curriculum[0]['sub_strands']), 3)
+        speaking_rows = [s for s in curriculum[0]['sub_strands'] if s['name'].startswith('Speaking')]
+        self.assertEqual(len(speaking_rows), 2)
+        self.assertTrue(any('Renamed duplicate' in w for w in warnings))
+
+    def test_parse_full_kicd_bundle_with_substrands_and_objectives(self):
+        grade = self.subject.grade_level
+        grade.name = 'Grade 7'
+        grade.slug = 'grade-7'
+        grade.save(update_fields=['name', 'slug'])
+        self.subject.name = 'English Grade 7'
+        self.subject.save(update_fields=['name'])
+
+        payload = json.dumps({
+            'subject': 'English',
+            'grade': 'Grade 7',
+            'level': 'Junior School',
+            'source': 'KICD Junior School Curriculum Design',
+            'strands': [
+                {
+                    'name': 'Listening and Speaking',
+                    'slug': 'listening-and-speaking-english-4',
+                    'substrands': [
+                        {
+                            'name': 'Conversational Skills – Polite Language',
+                            'ref': '1.1.1',
+                            'objectives_source': 'KICD 2024 revised',
+                            'objectives': [
+                                'identify polite expressions used in introductions',
+                                'model respectful behaviour during introductions',
+                            ],
+                        },
+                    ],
+                },
+                {
+                    'name': 'Reading 1',
+                    'slug': 'reading-1-english',
+                    'substrands': [
+                        {
+                            'name': 'Extensive Reading – Independent Reading',
+                            'ref': '1.2.1',
+                            'objectives': ['read selected materials for information and enjoyment'],
+                        },
+                    ],
+                },
+            ],
+        })
+        curriculum, warnings = parse_curriculum_paste(payload, self.subject)
+        self.assertEqual(len(curriculum), 2)
+        self.assertEqual(curriculum[0]['sub_strands'][0]['objectives'][0]['name'], 'identify polite expressions used in introductions')
+        self.assertEqual(curriculum[0]['sub_strands'][0]['objectives_source'], 'KICD 2024 revised')
+        self.assertTrue(any('Bundle source' in w for w in warnings))
+
     def test_parse_kicd_bundle_json_with_substrands_and_outcomes(self):
         payload = json.dumps({
             'subject': 'English',
-            'grade': 'Grade 10',
+            'grade': 'Grade 1',
             'strands': [{
                 'code': '1.0',
                 'name': 'Listening and Speaking',
@@ -100,8 +174,6 @@ class CurriculumImportTests(TestCase):
         self.assertEqual(curriculum[0]['order'], 1)
         self.assertEqual(len(curriculum[0]['sub_strands']), 1)
         self.assertEqual(len(curriculum[0]['sub_strands'][0]['objectives']), 2)
-        self.assertEqual(warnings, [])
-
         _, _, created_objectives, import_warnings = create_curriculum(self.subject, curriculum)
         self.assertEqual(created_objectives, 2)
         self.assertEqual(import_warnings, [])
@@ -197,13 +269,11 @@ class CurriculumImportTests(TestCase):
                 'Place Value',
             ],
         }])
-        self.assertEqual(len(curriculum[0]['sub_strands']), 2)
-        self.assertEqual(
-            [s['name'] for s in curriculum[0]['sub_strands']],
-            ['Whole Numbers', 'Place Value'],
-        )
-        self.assertEqual(len(warnings), 1)
-        self.assertIn('duplicate', warnings[0].casefold())
+        self.assertEqual(len(curriculum[0]['sub_strands']), 3)
+        self.assertEqual(curriculum[0]['sub_strands'][0]['name'], 'Whole Numbers')
+        self.assertEqual(curriculum[0]['sub_strands'][1]['name'], 'Whole Numbers (2)')
+        self.assertEqual(curriculum[0]['sub_strands'][2]['name'], 'Place Value')
+        self.assertTrue(any('renamed duplicate' in w.casefold() for w in warnings))
 
     def test_create_curriculum_accepts_long_sub_strand_name(self):
         long_name = (

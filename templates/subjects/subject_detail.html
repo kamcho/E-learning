@@ -169,7 +169,7 @@
     <div class="card" style="margin-bottom: var(--space-md);">
       <h2 class="card-title">✨ Import strands &amp; sub-strands</h2>
       <p class="page-subtitle" style="margin-bottom: var(--space-sm); font-size: 0.88rem;">
-        Paste KICD JSON (<code>strands</code> → <code>substrands</code> → <code>outcomes</code>), simple strand JSON, or plain text tables. Parsed locally — nothing is saved until you approve.
+        Paste the full KICD bundle JSON (<code>subject</code>, <code>grade</code>, <code>strands</code>, <code>substrands</code>, <code>objectives</code>) or a single-strand object. Parsed locally — nothing is saved until you approve.
       </p>
       <form method="post" novalidate>
         {% csrf_token %}
@@ -204,6 +204,8 @@
                     {% for sub_strand in strand.sub_strands %}
                       <li>
                         {{ sub_strand.name }}
+                        {% if sub_strand.ref %}<span class="cleanup-muted" style="font-size:.82rem;"> · {{ sub_strand.ref }}</span>{% endif %}
+                        {% if sub_strand.objectives_source %}<span class="cleanup-muted" style="font-size:.82rem;"> · {{ sub_strand.objectives_source }}</span>{% endif %}
                         {% if sub_strand.objectives %}
                           <ul>
                             {% for objective in sub_strand.objectives %}

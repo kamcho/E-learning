@@ -140,6 +140,46 @@ def build_kicd_curriculum_copy_prompt(subject):
     return '\n'.join(lines)
 
 
+def _disambiguate_sub_strand_name(
+    base_name,
+    raw_sub_dict,
+    seen_sub_strands,
+    *,
+    label,
+    max_length,
+):
+    """Keep duplicate KICD sub-strand titles as separate rows with unique names."""
+    if isinstance(raw_sub_dict, dict):
+        theme = (raw_sub_dict.get('theme') or '').strip()
+        ref = (raw_sub_dict.get('ref') or '').strip()
+        candidates = []
+        if theme:
+            candidates.append(f'{base_name} — {theme}')
+        if ref:
+            candidates.append(f'{base_name} ({ref})')
+        for candidate in candidates:
+            try:
+                cleaned = _clean_name(candidate, label, max_length=max_length)
+            except CurriculumImportError:
+                continue
+            if cleaned.casefold() not in seen_sub_strands:
+                return cleaned
+    counter = 2
+    while counter < 100:
+        candidate = f'{base_name} ({counter})'
+        try:
+            cleaned = _clean_name(candidate, label, max_length=max_length)
+        except CurriculumImportError:
+            counter += 1
+            continue
+        if cleaned.casefold() not in seen_sub_strands:
+            return cleaned
+        counter += 1
+    raise CurriculumImportError(
+        f'Could not assign a unique name for duplicate sub-strand "{base_name}".'
+    )
+
+
 def _clean_name(value, label, *, max_length):
     if not isinstance(value, str):
         raise CurriculumImportError(f'{label} must be text.')
@@ -163,7 +203,10 @@ def validate_curriculum(data):
     Duplicate or invalid sub-strands are skipped with a warning; strands still import.
     """
     if not isinstance(data, list) or not data:
-        raise CurriculumImportError('The AI did not return a curriculum list. Please try again.')
+        raise CurriculumImportError(
+            'No strands were found. Wrap paste as {"strands":[...]}, '
+            'or paste one strand object with "name" and "sub_strands".'
+        )
     if len(data) > MAX_STRANDS:
         raise CurriculumImportError(f'A maximum of {MAX_STRANDS} strands can be imported at once.')
 
@@ -192,19 +235,21 @@ def validate_curriculum(data):
         seen_sub_strands = set()
         objective_count = 0
         for sub_index, raw_sub_strand in enumerate(raw_sub_strands, start=1):
+            raw_sub_dict = raw_sub_strand if isinstance(raw_sub_strand, dict) else None
             raw_objectives = []
-            if isinstance(raw_sub_strand, dict):
+            if raw_sub_dict is not None:
                 raw_objectives = (
-                    raw_sub_strand.get('objectives')
-                    or raw_sub_strand.get('outcomes')
-                    or raw_sub_strand.get('learning_outcomes')
+                    raw_sub_dict.get('objectives')
+                    or raw_sub_dict.get('outcomes')
+                    or raw_sub_dict.get('learning_outcomes')
                     or []
                 )
-                raw_sub_strand = raw_sub_strand.get('name')
+                raw_sub_strand = raw_sub_dict.get('name')
+            sub_label = f'Sub-strand {sub_index} under "{name}"'
             try:
                 sub_name = _clean_name(
                     raw_sub_strand,
-                    f'Sub-strand {sub_index} under "{name}"',
+                    sub_label,
                     max_length=SUBSTRAND_NAME_MAX_LENGTH,
                 )
             except CurriculumImportError as exc:
@@ -213,11 +258,23 @@ def validate_curriculum(data):
 
             normalized_sub_name = sub_name.casefold()
             if normalized_sub_name in seen_sub_strands:
+                try:
+                    disambiguated = _disambiguate_sub_strand_name(
+                        sub_name,
+                        raw_sub_dict,
+                        seen_sub_strands,
+                        label=sub_label,
+                        max_length=SUBSTRAND_NAME_MAX_LENGTH,
+                    )
+                except CurriculumImportError as exc:
+                    warnings.append(str(exc))
+                    continue
                 warnings.append(
-                    f'Skipped duplicate sub-strand "{sub_name}" under strand "{name}".'
+                    f'Renamed duplicate sub-strand "{sub_name}" to "{disambiguated}" under '
+                    f'strand "{name}".'
                 )
-                continue
-            seen_sub_strands.add(normalized_sub_name)
+                sub_name = disambiguated
+                normalized_sub_name = sub_name.casefold()
 
             objectives = []
             if isinstance(raw_objectives, list):
@@ -244,9 +301,17 @@ def validate_curriculum(data):
                     objectives.append({'name': obj_name, 'order': len(objectives) + 1})
                     objective_count += 1
 
+            seen_sub_strands.add(normalized_sub_name)
             sub_entry = {'name': sub_name, 'order': len(sub_strands) + 1}
             if objectives:
                 sub_entry['objectives'] = objectives
+            if raw_sub_dict:
+                ref = raw_sub_dict.get('ref')
+                if ref is not None and str(ref).strip():
+                    sub_entry['ref'] = str(ref).strip()
+                source = raw_sub_dict.get('objectives_source')
+                if source is not None and str(source).strip():
+                    sub_entry['objectives_source'] = str(source).strip()
             sub_strands.append(sub_entry)
             sub_strand_count += 1
 
@@ -278,44 +343,149 @@ def validate_curriculum(data):
     return curriculum, warnings
 
 
+def _sub_strand_key(strand_dict):
+    for key in ('sub_strands', 'substrands', 'subStrands'):
+        if key in strand_dict:
+            return key
+    return None
+
+
+def _normalize_sub_strand_entries(raw_subs):
+    sub_strands = []
+    if not isinstance(raw_subs, list):
+        return sub_strands
+    for sub in raw_subs:
+        if isinstance(sub, str):
+            sub_strands.append({'name': sub})
+        elif isinstance(sub, dict):
+            entry = {
+                'name': sub.get('name'),
+                'objectives': (
+                    sub.get('outcomes')
+                    or sub.get('objectives')
+                    or sub.get('learning_outcomes')
+                    or []
+                ),
+            }
+            ref = sub.get('ref')
+            if ref is not None and str(ref).strip():
+                entry['ref'] = str(ref).strip()
+            source = sub.get('objectives_source')
+            if source is not None and str(source).strip():
+                entry['objectives_source'] = str(source).strip()
+            sub_strands.append(entry)
+    return sub_strands
+
+
+def _normalize_strand_dict(strand):
+    """One strand object → internal {name, sub_strands, code?} shape."""
+    if not isinstance(strand, dict):
+        return None
+    sub_key = _sub_strand_key(strand)
+    if not strand.get('name') or sub_key is None:
+        return None
+    entry = {
+        'name': strand.get('name'),
+        'sub_strands': _normalize_sub_strand_entries(strand.get(sub_key) or []),
+    }
+    if strand.get('code'):
+        entry['code'] = strand.get('code')
+    return entry
+
+
+def _bundle_metadata_warnings(parsed, subject):
+    """Warn when optional bundle metadata does not match the open subject."""
+    if subject is None or not isinstance(parsed, dict):
+        return []
+    warnings = []
+    meta_grade = (parsed.get('grade') or '').strip()
+    meta_subject = (parsed.get('subject') or '').strip()
+    grade_name = subject.grade_level.name
+    subject_name = subject.name
+
+    if meta_grade:
+        grade_blob = f'{meta_grade} {grade_name}'.casefold()
+        grade_digit = re.search(r'\d+', meta_grade)
+        grade_slug_digit = re.search(r'\d+', subject.grade_level.slug or '')
+        grade_ok = (
+            meta_grade.casefold() in grade_name.casefold()
+            or grade_name.casefold() in meta_grade.casefold()
+            or (grade_digit and grade_slug_digit and grade_digit.group() == grade_slug_digit.group())
+        )
+        if not grade_ok:
+            warnings.append(
+                f'Bundle grade "{meta_grade}" does not match this page ({grade_name}). '
+                'Import only if you intend to add curriculum here.'
+            )
+
+    if meta_subject:
+        subject_ok = (
+            meta_subject.casefold() in subject_name.casefold()
+            or subject_name.casefold() in meta_subject.casefold()
+            or _normalized(meta_subject) in _normalized(subject_name)
+        )
+        if not subject_ok:
+            warnings.append(
+                f'Bundle subject "{meta_subject}" does not match this page ({subject_name}). '
+                'Import only if you intend to add curriculum here.'
+            )
+
+    source = (parsed.get('source') or '').strip()
+    if source:
+        warnings.append(f'Bundle source: {source}')
+    suggested = sum(
+        1
+        for strand in (parsed.get('strands') or [])
+        if isinstance(strand, dict)
+        for sub in (strand.get('substrands') or strand.get('sub_strands') or [])
+        if isinstance(sub, dict)
+        and str(sub.get('objectives_source') or '').casefold().startswith('suggested')
+    )
+    if suggested:
+        warnings.append(
+            f'{suggested} sub-strand(s) use "suggested" objectives — verify against KICD before exams.'
+        )
+    return warnings
+
+
+def _normalized(value):
+    return re.sub(r'[^a-z0-9]+', '', (value or '').casefold())
+
+
 def _coerce_kicd_bundle_strands(parsed):
-    """Accept KICD export JSON with substrands + outcomes nested under strands."""
+    """Accept full KICD bundle JSON (metadata + strands / substrands / objectives)."""
     if not isinstance(parsed, dict):
         return parsed
     strands = parsed.get('strands')
-    if not isinstance(strands, list) or not strands:
-        return parsed.get('strands')
-    first = strands[0]
-    if not isinstance(first, dict):
-        return strands
-    if 'substrands' not in first and 'subStrands' not in first:
-        return strands
+    if isinstance(strands, list) and strands:
+        normalized = []
+        for strand in strands:
+            entry = _normalize_strand_dict(strand)
+            if entry is not None:
+                normalized.append(entry)
+        return normalized if normalized else None
 
-    payload = []
-    for strand in strands:
-        if not isinstance(strand, dict):
-            continue
-        sub_key = 'substrands' if 'substrands' in strand else 'subStrands'
-        raw_subs = strand.get(sub_key) or []
-        sub_strands = []
-        for sub in raw_subs:
-            if isinstance(sub, str):
-                sub_strands.append({'name': sub})
-            elif isinstance(sub, dict):
-                sub_strands.append({
-                    'name': sub.get('name'),
-                    'objectives': (
-                        sub.get('outcomes')
-                        or sub.get('objectives')
-                        or sub.get('learning_outcomes')
-                        or []
-                    ),
-                })
-        entry = {'name': strand.get('name'), 'sub_strands': sub_strands}
-        if strand.get('code'):
-            entry['code'] = strand.get('code')
-        payload.append(entry)
-    return payload
+    single = _normalize_strand_dict(parsed)
+    if single is not None:
+        return [single]
+    return None
+
+
+def _normalize_parsed_curriculum_root(parsed):
+    if isinstance(parsed, list):
+        normalized = []
+        for item in parsed:
+            entry = _normalize_strand_dict(item) if isinstance(item, dict) else None
+            if entry:
+                normalized.append(entry)
+            elif isinstance(item, dict) and item.get('name'):
+                normalized.append(item)
+        return normalized if normalized else parsed
+    if isinstance(parsed, dict):
+        coerced = _coerce_kicd_bundle_strands(parsed)
+        if isinstance(coerced, list):
+            return coerced
+    return parsed
 
 
 _STRAND_NUMBER_RE = re.compile(r'^\s*(\d+)\.0\.?\s*(.+?)\s*$', re.IGNORECASE)
@@ -395,20 +565,23 @@ def _parse_curriculum_tab_table(raw):
     return validate_curriculum(payload)
 
 
-def _parse_curriculum_json(text):
+def _parse_curriculum_json(text, *, subject=None):
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
         raise CurriculumImportError(
             'The pasted text is not valid JSON. Use the strand/sub-strand format instead.'
         ) from exc
-    if isinstance(parsed, dict):
-        parsed = _coerce_kicd_bundle_strands(parsed)
-    elif isinstance(parsed, list):
-        pass
-    else:
-        raise CurriculumImportError('JSON must be an object with "strands" or a list of strands.')
-    return validate_curriculum(parsed)
+    bundle_root = parsed if isinstance(parsed, dict) else None
+    meta_warnings = _bundle_metadata_warnings(bundle_root, subject) if bundle_root else []
+    parsed = _normalize_parsed_curriculum_root(parsed)
+    if not isinstance(parsed, list):
+        raise CurriculumImportError(
+            'JSON must be a KICD bundle {"strands":[{"name":"…","substrands":[…]}]}, '
+            'a list of strands, or one strand with "name" and "sub_strands".'
+        )
+    curriculum, warnings = validate_curriculum(parsed)
+    return curriculum, meta_warnings + warnings
 
 
 def parse_curriculum_paste(text, subject=None):
@@ -416,11 +589,10 @@ def parse_curriculum_paste(text, subject=None):
     Parse pasted strands and sub-strands without AI.
 
     Formats supported:
-    - KICD bundle JSON with strands, substrands, and outcomes (no AI)
+    - KICD bundle JSON (subject/grade metadata, strands, substrands, objectives)
     - JSON {\"strands\":[{\"name\":\"…\",\"sub_strands\":[\"…\"]}]}
     - Plain text: strand title lines, sub-strands with -, *, •, or 1.1 numbering
     """
-    del subject  # reserved for friendlier errors later
     raw = (text or '').strip()
     if not raw:
         raise CurriculumImportError('Paste strands and sub-strands before importing.')
@@ -430,7 +602,7 @@ def parse_curriculum_paste(text, subject=None):
         )
 
     if raw.startswith('{') or raw.startswith('['):
-        return _parse_curriculum_json(raw)
+        return _parse_curriculum_json(raw, subject=subject)
 
     tab_parsed = _parse_curriculum_tab_table(raw)
     if tab_parsed is not None:
