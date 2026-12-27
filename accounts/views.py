@@ -2500,6 +2500,7 @@ def admin_guest_attempt_detail_view(request, attempt_uuid):
         return denied
 
     from core.models import GuestDemoAttempt, Option, Question
+    from core.scoring import parse_option_uuid
     from subscriptions.models import GuestDemoPayment
 
     attempt = get_object_or_404(GuestDemoAttempt, uuid=attempt_uuid)
@@ -2508,10 +2509,11 @@ def admin_guest_attempt_detail_view(request, attempt_uuid):
         str(question.uuid): question
         for question in Question.objects.filter(uuid__in=question_ids)
     }
+    # Guest answers can be option UUIDs or free text (including older attempts).
     selected_ids = [
-        option_id
-        for option_id in (attempt.answers or {}).values()
-        if option_id
+        parsed_id
+        for answer in (attempt.answers or {}).values()
+        if (parsed_id := parse_option_uuid(answer)) is not None
     ]
     options_by_id = {
         str(option.uuid): option
@@ -2531,14 +2533,16 @@ def admin_guest_attempt_detail_view(request, attempt_uuid):
         question_id = str(question_id)
         feedback = (attempt.feedback or {}).get(question_id, {})
         selected_id = (attempt.answers or {}).get(question_id, '')
-        selected_option = options_by_id.get(str(selected_id))
+        selected_uuid = parse_option_uuid(selected_id)
+        selected_option = options_by_id.get(str(selected_uuid)) if selected_uuid else None
+        selected_text = selected_option.option if selected_option else (
+            str(selected_id) if selected_id and selected_uuid is None else ''
+        )
         answer_rows.append({
             'number': index,
             'question_id': question_id,
             'question': questions_by_id.get(question_id),
-            'selected_text': feedback.get('selected_text') or (
-                selected_option.option if selected_option else ''
-            ),
+            'selected_text': feedback.get('selected_text') or selected_text,
             'correct_text': feedback.get('correct_text') or (
                 correct_options_by_question.get(question_id, '')
             ),
