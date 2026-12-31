@@ -1,0 +1,50 @@
+name: Deploy Excel Schools (MultiTenant)
+
+# Uses DROPLET_* secrets on this repo (same as Soma). Run after pushing kamcho/MultiTenant.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-excel-schools
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy /srv/excel-schools on shared VPS
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DROPLET_HOST }}
+          username: ${{ secrets.DROPLET_USER }}
+          password: ${{ secrets.DROPLET_SSH_PASSWORD }}
+          port: 22
+          request_pty: true
+          script_stop: true
+          command_timeout: 20m
+          script: |
+            set -euo pipefail
+            APP=/srv/excel-schools
+            REPO=https://github.com/kamcho/MultiTenant.git
+            git config --global --add safe.directory "$APP" || true
+            if [[ ! -d "$APP/.git" ]]; then
+              mkdir -p /srv
+              if [[ -d "$APP" && ! -d "$APP/.git" ]]; then
+                echo "ERROR: $APP exists but is not a git clone."
+                exit 1
+              fi
+              git clone "$REPO" "$APP"
+            fi
+            cd "$APP"
+            git fetch origin
+            git reset --hard origin/main
+            chmod +x deploy/*.sh 2>/dev/null || true
+            if ! systemctl cat excel-schools-gunicorn.service &>/dev/null; then
+              bash deploy/install-beside-somasmart.sh
+            else
+              bash deploy/update.sh
+            fi
+            systemctl is-active excel-schools-gunicorn

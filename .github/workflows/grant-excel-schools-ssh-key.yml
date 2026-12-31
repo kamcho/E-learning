@@ -1,8 +1,5 @@
 name: Grant Excel Schools SSH key (one-time)
 
-# Uses DROPLET_SSH_PASSWORD already on this repo (you do not need the password locally).
-# Lets kamcho/MultiTenant deploy via SSH_PRIVATE_KEY (excel_schools).
-
 on:
   workflow_dispatch:
 
@@ -18,17 +15,27 @@ jobs:
           username: ${{ secrets.DROPLET_USER }}
           password: ${{ secrets.DROPLET_SSH_PASSWORD }}
           port: 22
+          request_pty: true
           script_stop: true
           script: |
-            set -euo pipefail
+            set -eo pipefail
             PUBKEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOVOuQgAkFqD3WFvATQadU1x1c4W+CYT6DvkbpQE9xbI excel-schools-admin'
-            mkdir -p /root/.ssh
-            chmod 700 /root/.ssh
-            touch /root/.ssh/authorized_keys
-            chmod 600 /root/.ssh/authorized_keys
-            if grep -qF 'excel-schools-admin' /root/.ssh/authorized_keys; then
-              echo 'Key already present'
+            echo "==> Connected as $(whoami)"
+            install_key() {
+              local ak="$1"
+              mkdir -p "$(dirname "$ak")"
+              chmod 700 "$(dirname "$ak")"
+              touch "$ak"
+              chmod 600 "$ak"
+              if grep -qF 'excel-schools-admin' "$ak" 2>/dev/null; then
+                echo "Key already in $ak"
+              else
+                echo "$PUBKEY" >> "$ak"
+                echo "Added key to $ak"
+              fi
+            }
+            if [[ "$(id -u)" -eq 0 ]]; then
+              install_key /root/.ssh/authorized_keys
             else
-              echo "$PUBKEY" >> /root/.ssh/authorized_keys
-              echo 'Added excel-schools-admin key'
+              sudo install_key /root/.ssh/authorized_keys
             fi
